@@ -346,27 +346,38 @@ export class RemoteWorkspacePool {
         || knownHint.poolId !== pool.poolId)) throw workspaceError('REMOTE_WORKSPACE_SCOPE_MISMATCH')
       const changes = await this.outside(null, () => this.local.integrationTrackedChanges())
       if (changes.dirty) throw new WorkspacePoolUnavailableError('통합 작업공간의 미커밋 변경을 먼저 정리해야 합니다.', changes.paths, integrationWorktreeDirtyReasonCode)
-      const worker = report.workspaces.find((candidate) => candidate.status === 'idle' && !candidate.dirty && candidate.runtimeIdle
+      const candidates = report.workspaces.filter((candidate) => candidate.status === 'idle' && !candidate.dirty && candidate.runtimeIdle
         && !candidate.leaseId && !Object.values(this.state.leases).some((lease) => lease.ownership.machineId === machineId
           && lease.workspaceId === candidate.workspaceId && lease.status !== 'completed'))
-      if (!worker) throw new WorkspacePoolUnavailableError('사용 가능한 원격 worker가 없습니다.', [], 'CAPACITY_EXHAUSTED')
+      if (candidates.length === 0) throw new WorkspacePoolUnavailableError('사용 가능한 원격 worker가 없습니다.', [], 'CAPACITY_EXHAUSTED')
       const integration = this.local.registry.integration
-      const workerSnapshot = stableHash(worker)
-      const { baseBranch, baseCommit, baselineCommit, baselineMode } = await this.outside(null, async () => {
+      const snapshots = new Map(candidates.map((candidate) => [candidate.workspaceId, stableHash(candidate)]))
+      const { worker, baseBranch, baseCommit, baselineCommit, baselineMode } = await this.outside(null, async () => {
       const baseBranch = await git(integration.root, ['branch', '--show-current'])
       if (!baseBranch) throw workspaceError('REMOTE_WORKSPACE_BASE_BRANCH_INVALID')
       const baseCommit = commitId(await git(integration.root, ['rev-parse', 'HEAD']))
-      const baselineCommit = commitId(worker.headCommit)
-      if (baselineCommit !== baseCommit) {
-        if (!await hasCommit(integration.root, baselineCommit)) throw workspaceError('REMOTE_WORKSPACE_BOOTSTRAP_REQUIRED')
-        try { await git(integration.root, ['merge-base', '--is-ancestor', baselineCommit, baseCommit]) } catch (error) {
-          if (error.code === 1) throw workspaceError('REMOTE_WORKSPACE_BOOTSTRAP_REQUIRED')
-          throw error
+      // 메인 기준과 공통 이력을 확인할 수 있는 유휴 worker를 보고 순서대로 고른다. 메인 이력이 다시 쓰여 worker HEAD가
+      // 메인 기준의 조상이 아니게 된 worker는 건너뛴다. 전체 이력 전송으로 우회하지 않는 기존 계약은 그대로다.
+      const skipped = []
+      for (const candidate of candidates) {
+        const baselineCommit = commitId(candidate.headCommit)
+        if (baselineCommit !== baseCommit) {
+          if (!await hasCommit(integration.root, baselineCommit)) { skipped.push({ workspaceId: candidate.workspaceId, headCommit: baselineCommit, reason: 'missing' }); continue }
+          try { await git(integration.root, ['merge-base', '--is-ancestor', baselineCommit, baseCommit]) } catch (error) {
+            if (error.code === 1) { skipped.push({ workspaceId: candidate.workspaceId, headCommit: baselineCommit, reason: 'diverged' }); continue }
+            throw error
+          }
         }
+        if (skipped.length > 0) console.warn('[Remote workspace baseline skipped]', JSON.stringify({ machineId, poolId: pool.poolId, requestId, selected: candidate.workspaceId, skipped }))
+        return { worker: candidate, baseBranch, baseCommit, baselineCommit, baselineMode: baselineCommit === baseCommit ? 'present' : 'delta' }
       }
-      const baselineMode = baselineCommit === baseCommit ? 'present' : 'delta'
-      return { baseBranch, baseCommit, baselineCommit, baselineMode }
+      console.warn('[Remote workspace baseline unavailable]', JSON.stringify({ machineId, poolId: pool.poolId, requestId, baseBranch, baseCommit, skipped }))
+      throw Object.assign(workspaceError('REMOTE_WORKSPACE_BOOTSTRAP_REQUIRED',
+        `메인 ${baseBranch}(${baseCommit.slice(0, 10)})와 공통 이력을 확인할 수 있는 유휴 원격 worker가 없습니다. `
+        + `확인한 worker: ${skipped.map((item) => `${item.workspaceId}(${item.headCommit.slice(0, 10)}, ${item.reason === 'missing' ? '메인에 없는 커밋' : '메인 이력에서 이어지지 않음'})`).join(', ')}. `
+        + '서브 머신 worker를 메인 기준의 조상 커밋으로 맞춘 뒤 다시 위임하세요.'), { skippedWorkers: skipped })
       })
+      const workerSnapshot = snapshots.get(worker.workspaceId)
       const currentWorker = this.pool(machineId).report.workspaces.find((candidate) => candidate.workspaceId === worker.workspaceId)
       if (stableHash(currentWorker ?? null) !== workerSnapshot || Object.values(this.state.leases).some((lease) =>
         lease.ownership.machineId === machineId && lease.workspaceId === worker.workspaceId && lease.status !== 'completed')) {

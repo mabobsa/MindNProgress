@@ -8,6 +8,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { listenOnTestPort, startTestApi } from './helpers/test-ports.mjs'
 
 const projectDirectory = path.resolve(import.meta.dirname, '..')
 const adminEmail = 'runner-daemon@mind.local'
@@ -22,15 +23,12 @@ async function waitFor(check, { timeoutMs = 20_000, label = '조건' } = {}) {
   throw new Error(`${label}이 제한 시간 안에 충족되지 않았습니다.`)
 }
 
-function startMnpServer(dataDirectory, port) {
-  return spawn(process.execPath, ['server/index.mjs'], {
+function startMnpServer(dataDirectory) {
+  return startTestApi(() => ({
     cwd: projectDirectory,
     env: {
       ...process.env,
       MNP_DATA_DIR: dataDirectory,
-      MNP_API_HOST: '127.0.0.1',
-      MNP_API_PORT: String(port),
-      MNP_WEB_PORT: String(port),
       MNP_MACHINE_ID: 'desk-win',
       MNP_ADMIN_EMAIL: adminEmail,
       MNP_ADMIN_PASSWORD: adminPassword,
@@ -38,12 +36,11 @@ function startMnpServer(dataDirectory, port) {
       MNP_MACHINE_LONG_POLL_MS: '2000',
       MNP_MACHINE_DISPATCH_TIMEOUT_MS: '5000',
     },
-    stdio: 'ignore',
-  })
+  }), { timeoutMs: 20_000 })
 }
 
 // AionUi 백엔드를 대신하는 최소 서버다. 받은 요청을 기록해 Runner가 그대로 전달했는지 확인한다.
-function startFakeAionUi(port) {
+async function startFakeAionUi() {
   const received = []
   const server = createServer((request, response) => {
     let raw = ''
@@ -65,9 +62,8 @@ function startFakeAionUi(port) {
       response.end(JSON.stringify({ error: { code: 'NOT_FOUND' } }))
     })
   })
-  return new Promise((resolve) => {
-    server.listen(port, '127.0.0.1', () => resolve({ server, received }))
-  })
+  const port = await listenOnTestPort(server)
+  return { server, received, port }
 }
 
 function startRunner(apiPort, aionUiPort, machineId, token) {
@@ -86,7 +82,7 @@ function startRunner(apiPort, aionUiPort, machineId, token) {
 }
 
 async function stopProcess(child) {
-  if (!child || child.exitCode !== null) return
+  if (!child || child.exitCode !== null || child.signalCode !== null) return
   child.kill()
   await new Promise((resolve) => child.once('exit', resolve))
 }
@@ -112,15 +108,14 @@ async function apiRequest(baseUrl, cookie, pathname, method = 'GET', body) {
 
 test('실제 Runner 프로세스가 메인 머신 요청을 로컬 AionUi로 중계한다', { timeout: 90_000 }, async () => {
   const dataDirectory = await mkdtemp(path.join(tmpdir(), 'mnp-runner-daemon-'))
-  const apiPort = 4_968
-  const aionUiPort = 4_969
-  const baseUrl = `http://127.0.0.1:${apiPort}`
-
-  const mnpServer = startMnpServer(dataDirectory, apiPort)
-  const { server: fakeAionUi, received } = await startFakeAionUi(aionUiPort)
-  let runner = null
-
+  let mnpServer, fakeAionUi, runner
   try {
+    const api = await startMnpServer(dataDirectory)
+    mnpServer = api.server
+    const { port: apiPort, baseUrl } = api
+    const fake = await startFakeAionUi()
+    fakeAionUi = fake.server
+    const { port: aionUiPort, received } = fake
     await waitFor(async () => {
       try {
         return (await fetch(`${baseUrl}/api/health`)).ok
@@ -176,7 +171,7 @@ test('실제 Runner 프로세스가 메인 머신 요청을 로컬 AionUi로 중
   } finally {
     await stopProcess(runner)
     await stopProcess(mnpServer)
-    await new Promise((resolve) => fakeAionUi.close(resolve))
+    if (fakeAionUi?.listening) await new Promise((resolve) => fakeAionUi.close(resolve))
     await rm(dataDirectory, { recursive: true, force: true })
   }
 })
@@ -184,7 +179,7 @@ test('실제 Runner 프로세스가 메인 머신 요청을 로컬 AionUi로 중
 // 개발 서버는 0.0.0.0에 바인딩되고 /api를 로컬 API로 프록시한다.
 // Runner도 브라우저와 같은 공개 주소를 쓰므로 API 포트를 LAN에 열지 않아도 된다.
 // Vite 프록시는 proxyTimeout을 설정하지 않아 timeout이 없으므로, 여기서도 timeout 없는 프록시로 재현한다.
-function startApiProxy(proxyPort, apiPort) {
+async function startApiProxy(apiPort) {
   const server = createServer((request, response) => {
     const upstream = httpRequest({
       host: '127.0.0.1',
@@ -203,22 +198,22 @@ function startApiProxy(proxyPort, apiPort) {
     })
     request.pipe(upstream)
   })
-  return new Promise((resolve) => server.listen(proxyPort, '127.0.0.1', () => resolve(server)))
+  await listenOnTestPort(server)
+  return server
 }
 
 test('Runner는 API 포트를 열지 않고 공개 주소의 프록시를 거쳐 동작한다', { timeout: 90_000 }, async () => {
   const dataDirectory = await mkdtemp(path.join(tmpdir(), 'mnp-runner-proxy-'))
-  const apiPort = 4_974
-  const proxyPort = 4_975
-  const aionUiPort = 4_976
-  const baseUrl = `http://127.0.0.1:${apiPort}`
-
-  const mnpServer = startMnpServer(dataDirectory, apiPort)
-  const proxy = await startApiProxy(proxyPort, apiPort)
-  const { server: fakeAionUi, received } = await startFakeAionUi(aionUiPort)
-  let runner = null
-
+  let mnpServer, fakeAionUi, runner, proxy
   try {
+    const api = await startMnpServer(dataDirectory)
+    mnpServer = api.server
+    const { port: apiPort, baseUrl } = api
+    proxy = await startApiProxy(apiPort)
+    const proxyPort = proxy.address().port
+    const fake = await startFakeAionUi()
+    fakeAionUi = fake.server
+    const { port: aionUiPort, received } = fake
     await waitFor(async () => {
       try {
         return (await fetch(`${baseUrl}/api/health`)).ok
@@ -247,23 +242,22 @@ test('Runner는 API 포트를 열지 않고 공개 주소의 프록시를 거쳐
   } finally {
     await stopProcess(runner)
     await stopProcess(mnpServer)
-    await new Promise((resolve) => proxy.close(resolve))
-    await new Promise((resolve) => fakeAionUi.close(resolve))
+    if (proxy?.listening) await new Promise((resolve) => proxy.close(resolve))
+    if (fakeAionUi?.listening) await new Promise((resolve) => fakeAionUi.close(resolve))
     await rm(dataDirectory, { recursive: true, force: true })
   }
 })
 
 test('로컬 AionUi가 오류를 주면 Runner가 상태를 그대로 올린다', { timeout: 90_000 }, async () => {
   const dataDirectory = await mkdtemp(path.join(tmpdir(), 'mnp-runner-daemon-fail-'))
-  const apiPort = 4_970
-  const aionUiPort = 4_971
-  const baseUrl = `http://127.0.0.1:${apiPort}`
-
-  const mnpServer = startMnpServer(dataDirectory, apiPort)
-  const { server: fakeAionUi } = await startFakeAionUi(aionUiPort)
-  let runner = null
-
+  let mnpServer, fakeAionUi, runner
   try {
+    const api = await startMnpServer(dataDirectory)
+    mnpServer = api.server
+    const { port: apiPort, baseUrl } = api
+    const fake = await startFakeAionUi()
+    fakeAionUi = fake.server
+    const { port: aionUiPort } = fake
     await waitFor(async () => {
       try {
         return (await fetch(`${baseUrl}/api/health`)).ok
@@ -294,6 +288,7 @@ test('로컬 AionUi가 오류를 주면 Runner가 상태를 그대로 올린다'
   } finally {
     await stopProcess(runner)
     await stopProcess(mnpServer)
+    if (fakeAionUi?.listening) await new Promise((resolve) => fakeAionUi.close(resolve))
     await rm(dataDirectory, { recursive: true, force: true })
   }
 })

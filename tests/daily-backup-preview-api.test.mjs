@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { startTestApi } from './helpers/test-ports.mjs'
 
 const projectDirectory = path.resolve(import.meta.dirname, '..')
 
@@ -23,21 +23,18 @@ async function waitForServer(baseUrl, timeoutMs = 15_000) {
 
 test('일일 백업을 현재 문서 변경 없이 읽기 전용으로 미리본다', { timeout: 30_000 }, async () => {
   const dataDirectory = await mkdtemp(path.join(tmpdir(), 'mindnprogress-daily-preview-api-'))
-  const port = 30_000 + Math.floor(Math.random() * 10_000)
-  const baseUrl = `http://127.0.0.1:${port}`
-  const server = spawn(process.execPath, ['server/index.mjs'], {
-    cwd: projectDirectory,
-    env: {
-      ...process.env,
-      MNP_DATA_DIR: dataDirectory,
-      MNP_API_HOST: '127.0.0.1',
-      MNP_API_PORT: String(port),
-      MNP_WEB_PORT: String(port),
-    },
-    stdio: 'ignore',
-  })
+  let server
 
   try {
+    const fixture = await startTestApi(() => ({
+      cwd: projectDirectory,
+      env: {
+        ...process.env,
+        MNP_DATA_DIR: dataDirectory,
+      },
+    }))
+    server = fixture.server
+    const { baseUrl } = fixture
     await waitForServer(baseUrl)
     const token = (await readFile(path.join(dataDirectory, '_integration-token'), 'utf8')).trim()
     const headers = {
@@ -91,7 +88,7 @@ test('일일 백업을 현재 문서 변경 없이 읽기 전용으로 미리본
     assert.equal(await readFile(mapFile, 'utf8'), mapBeforePreview)
     assert.equal(await readFile(backupFile, 'utf8'), backupBeforePreview)
   } finally {
-    server.kill()
+    server?.kill()
     await new Promise((resolve) => server.once('exit', resolve))
     await rm(dataDirectory, { recursive: true, force: true })
   }

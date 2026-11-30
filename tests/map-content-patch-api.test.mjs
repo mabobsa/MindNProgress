@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { startTestApi } from './helpers/test-ports.mjs'
 import { createMapContentPatch } from '../src/utils/mapContentPatch.mjs'
 
 const projectDirectory = path.resolve(import.meta.dirname, '..')
@@ -23,14 +23,14 @@ async function waitForServer(baseUrl) {
 
 test('2MB 넘는 문서도 변경 카드만 보내 저장하고 원문·버전·한도를 보존한다', { timeout: 90_000 }, async () => {
   const dataDirectory = await mkdtemp(path.join(tmpdir(), 'mindnprogress-content-patch-'))
-  const port = 30_000 + Math.floor(Math.random() * 10_000)
-  const baseUrl = `http://127.0.0.1:${port}`
-  const server = spawn(process.execPath, ['server/index.mjs'], {
-    cwd: projectDirectory,
-    env: { ...process.env, MNP_DATA_DIR: dataDirectory, MNP_API_HOST: '127.0.0.1', MNP_API_PORT: String(port), MNP_WEB_PORT: String(port) },
-    stdio: 'ignore',
-  })
+  let server
   try {
+    const fixture = await startTestApi(() => ({
+      cwd: projectDirectory,
+      env: { ...process.env, MNP_DATA_DIR: dataDirectory, },
+    }))
+    server = fixture.server
+    const { baseUrl } = fixture
     await waitForServer(baseUrl)
     const token = (await readFile(path.join(dataDirectory, '_integration-token'), 'utf8')).trim()
     const headers = { Authorization: `Bearer ${token}`, 'X-MNP-Editor-Id': 'user-editor', 'Content-Type': 'application/json' }
@@ -156,7 +156,7 @@ test('2MB 넘는 문서도 변경 카드만 보내 저장하고 원문·버전·
     assert.equal(reloaded.body.map.nodes.length, 4)
     assert.equal(reloaded.body.map.nodes.find((item) => item.id === 'root').data.description, largeDescription)
   } finally {
-    server.kill()
+    server?.kill()
     await new Promise((resolve) => server.once('exit', resolve))
     await rm(dataDirectory, { recursive: true, force: true })
   }

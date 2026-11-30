@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { readFile, mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { startTestApi } from './helpers/test-ports.mjs'
 
 const projectDirectory = path.resolve(import.meta.dirname, '..')
 
@@ -72,7 +72,7 @@ async function waitForServer(baseUrl, timeoutMs = 15_000) {
 }
 
 async function stopProcess(process) {
-  if (process.exitCode !== null) return
+  if (!process || process.exitCode !== null || process.signalCode !== null) return
   process.kill()
   await new Promise((resolve) => {
     process.once('exit', resolve)
@@ -84,22 +84,19 @@ test('지식·문서 정리 대화는 카드 대화로 연결하지 않고 계�
   const dataDirectory = await mkdtemp(path.join(tmpdir(), 'mindnprogress-ai-conversation-purpose-'))
   const conversations = new Map()
   const fakeAionUi = await startFakeAionUi(conversations)
-  const port = 30_000 + Math.floor(Math.random() * 10_000)
-  const baseUrl = `http://127.0.0.1:${port}`
-  const mindnprogress = spawn(process.execPath, ['server/index.mjs'], {
-    cwd: projectDirectory,
-    env: {
-      ...process.env,
-      MNP_DATA_DIR: dataDirectory,
-      MNP_API_HOST: '127.0.0.1',
-      MNP_API_PORT: String(port),
-      MNP_WEB_PORT: String(port),
-      MNP_AIONUI_URL: fakeAionUi.baseUrl,
-    },
-    stdio: 'ignore',
-  })
+  let mindnprogress
 
   try {
+    const fixture = await startTestApi(() => ({
+      cwd: projectDirectory,
+      env: {
+        ...process.env,
+        MNP_DATA_DIR: dataDirectory,
+        MNP_AIONUI_URL: fakeAionUi.baseUrl,
+      },
+    }))
+    mindnprogress = fixture.server
+    const { baseUrl } = fixture
     await waitForServer(baseUrl)
     const token = (await readFile(path.join(dataDirectory, '_integration-token'), 'utf8')).trim()
     const headers = {

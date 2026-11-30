@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { writeFileSync } from 'node:fs'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import test from 'node:test'
@@ -20,62 +23,77 @@ function entry(name, isFile = true) {
 
 function exitingChild(exitCode) {
   const child = new EventEmitter()
-  queueMicrotask(() => child.emit('exit', exitCode))
+  queueMicrotask(() => child.emit('close', exitCode))
   return child
 }
 
-test('unit runner는 보수적 기본 동시성과 정렬된 파일을 Node 호출 인자로 전달한다', async () => {
-  const rootDirectory = path.join(projectDirectory, 'runner-contract-fixture')
+async function fixtureDirectory(t) {
+  const directory = await mkdtemp(path.join(tmpdir(), 'mnp-unit-runner-test-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  return directory
+}
+
+test('unit runner는 첫 실행에서 파일 이름순으로 시작하고 이후 측정된 시간이 긴 파일을 우선 실행한다', async (t) => {
+  const rootDirectory = await fixtureDirectory(t)
   const calls = []
   const logs = []
 
-  const exitCode = await runUnitTests({
+  const options = {
     environment: {},
     output: { log: (message) => logs.push(message) },
     readDirectory: async (directory, options) => {
       assert.equal(directory, path.join(rootDirectory, 'tests'))
       assert.deepEqual(options, { withFileTypes: true })
-      return [entry('zeta.test.mjs'), entry('notes.md'), entry('nested.test.mjs', false), entry('alpha.test.mjs')]
+      return [entry('zeta.test.mjs'), entry('notes.md'), entry('nested.test.mjs', false), entry('alpha.test.mjs'), entry('gamma.test.mjs')]
     },
     rootDirectory,
     spawnProcess: (command, args, options) => {
       calls.push({ command, args, options })
+      const reportPath = args[2]
+      writeFileSync(reportPath, JSON.stringify({ 'alpha.test.mjs': 2, 'zeta.test.mjs': 100 }))
       return exitingChild(0)
     },
-  })
+  }
 
-  assert.equal(DEFAULT_UNIT_TEST_CONCURRENCY, 4)
-  assert.equal(exitCode, 0)
-  assert.deepEqual(calls, [{
-    command: process.execPath,
-    args: [
-      '--test',
-      '--test-concurrency=4',
-      path.join(rootDirectory, 'tests', 'alpha.test.mjs'),
-      path.join(rootDirectory, 'tests', 'zeta.test.mjs'),
-    ],
-    options: { cwd: rootDirectory, stdio: 'inherit' },
-  }])
-  assert.deepEqual(logs, ['[unit runner] files=2, concurrency=4'])
+  assert.equal(await runUnitTests(options), 0)
+  assert.deepEqual(JSON.parse(await readFile(path.join(rootDirectory, '.tmp', 'unit-test-durations.json'), 'utf8')), {
+    'alpha.test.mjs': 2,
+    'zeta.test.mjs': 100,
+  })
+  assert.equal(await runUnitTests(options), 0)
+
+  for (const call of calls) {
+    assert.equal(call.command, process.execPath)
+    assert.deepEqual(call.options, { cwd: rootDirectory, stdio: 'inherit' })
+    assert.equal(call.args[0], path.join(projectDirectory, 'scripts', 'run-unit-test-phase.mjs'))
+    assert.equal(call.args[1], String(DEFAULT_UNIT_TEST_CONCURRENCY))
+    assert.equal(path.basename(call.args[2]), 'phase-0.json')
+  }
+  assert.deepEqual(calls.map(({ args }) => args.slice(3).map((file) => path.relative(rootDirectory, file))), [
+    ['alpha.test.mjs', 'gamma.test.mjs', 'zeta.test.mjs'].map((name) => path.join('tests', name)),
+    ['zeta.test.mjs', 'alpha.test.mjs', 'gamma.test.mjs'].map((name) => path.join('tests', name)),
+  ])
+  assert.deepEqual(logs, Array(2).fill(`[unit runner] files=3, concurrency=${DEFAULT_UNIT_TEST_CONCURRENCY}`))
 })
 
-test('unit runner는 명시적 동시성 override와 자식 종료 코드를 보존한다', async () => {
+test('unit runner는 명시적 동시성 override와 자식 종료 코드를 보존한다', async (t) => {
   let receivedArgs
   const exitCode = await runUnitTests({
     environment: { [UNIT_TEST_CONCURRENCY_ENV]: '2' },
     output: { log: () => {} },
     readDirectory: async () => [entry('only.test.mjs')],
+    rootDirectory: await fixtureDirectory(t),
     spawnProcess: (_command, args) => {
       receivedArgs = args
       return exitingChild(7)
     },
   })
 
-  assert.equal(receivedArgs[1], '--test-concurrency=2')
+  assert.equal(receivedArgs[1], '2')
   assert.equal(exitCode, 7)
 })
 
-test('전역 창 관찰과 Windows 기동 fixture는 다른 파일과 병렬 실행하지 않고 실패를 보존한다', async () => {
+test('전역 창 관찰과 Windows 기동 fixture는 다른 파일과 병렬 실행하지 않고 실패를 보존한다', async (t) => {
   const names = [
     'runtime-task-host.test.mjs',
     'beta.test.mjs',
@@ -89,6 +107,7 @@ test('전역 창 관찰과 Windows 기동 fixture는 다른 파일과 병렬 실
     environment: {},
     output: { log: () => {} },
     readDirectory: async () => names.map((name) => entry(name)),
+    rootDirectory: await fixtureDirectory(t),
     spawnProcess: (_command, args) => {
       calls.push(args)
       return exitingChild(calls.length === 1 ? 7 : 0)
@@ -96,14 +115,8 @@ test('전역 창 관찰과 Windows 기동 fixture는 다른 파일과 병렬 실
   })
 
   assert.equal(exitCode, 7)
-  assert.deepEqual(calls.map((args) => args.slice(0, 2)), [
-    ['--test', '--test-concurrency=4'],
-    ['--test', '--test-concurrency=1'],
-    ['--test', '--test-concurrency=1'],
-    ['--test', '--test-concurrency=1'],
-    ['--test', '--test-concurrency=1'],
-  ])
-  assert.deepEqual(calls.flatMap((args) => args.slice(2).map((file) => path.basename(file))), [
+  assert.deepEqual(calls.map((args) => args[1]), [String(DEFAULT_UNIT_TEST_CONCURRENCY), '1', '1', '1', '1'])
+  assert.deepEqual(calls.flatMap((args) => args.slice(3).map((file) => path.basename(file))), [
     'alpha.test.mjs',
     'beta.test.mjs',
     'runtime-entrypoints.test.mjs',

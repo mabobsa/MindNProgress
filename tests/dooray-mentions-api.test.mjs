@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { startTestApi } from './helpers/test-ports.mjs'
 
 const projectDirectory = path.resolve(import.meta.dirname, '..')
 const adminPassword = 'dooray-mention-admin-password'
@@ -106,25 +106,22 @@ test('기간을 지정해 Dooray 업무 대응 항목을 수집하고 확인 상
   const upstreamAddress = upstream.address()
   assert.ok(upstreamAddress && typeof upstreamAddress === 'object')
 
-  const port = 30_000 + Math.floor(Math.random() * 10_000)
-  const baseUrl = `http://127.0.0.1:${port}`
-  const server = spawn(process.execPath, ['server/index.mjs'], {
-    cwd: projectDirectory,
-    env: {
-      ...process.env,
-      MNP_DATA_DIR: dataDirectory,
-      MNP_API_HOST: '127.0.0.1',
-      MNP_API_PORT: String(port),
-      MNP_WEB_PORT: String(port),
-      MNP_ADMIN_PASSWORD: adminPassword,
-      MNP_DOORAY_API_KEY: 'integration-dooray-key',
-      MNP_DOORAY_BASE_URL: `http://127.0.0.1:${upstreamAddress.port}`,
-      MNP_DOORAY_WEB_HOST: 'nhnent.dooray.com',
-    },
-    stdio: 'ignore',
-  })
+  let server
 
   try {
+    const fixture = await startTestApi(() => ({
+      cwd: projectDirectory,
+      env: {
+        ...process.env,
+        MNP_DATA_DIR: dataDirectory,
+        MNP_ADMIN_PASSWORD: adminPassword,
+        MNP_DOORAY_API_KEY: 'integration-dooray-key',
+        MNP_DOORAY_BASE_URL: `http://127.0.0.1:${upstreamAddress.port}`,
+        MNP_DOORAY_WEB_HOST: 'nhnent.dooray.com',
+      },
+    }))
+    server = fixture.server
+    const { baseUrl } = fixture
     await waitForServer(baseUrl)
     const loginResponse = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
@@ -372,7 +369,7 @@ test('기간을 지정해 Dooray 업무 대응 항목을 수집하고 확인 상
    const anonymous = await fetch(`${baseUrl}/api/integrations/dooray/mentions`)
     assert.equal(anonymous.status, 401)
   } finally {
-    server.kill()
+    server?.kill()
     await new Promise((resolve) => server.once('exit', resolve))
     await new Promise((resolve) => upstream.close(resolve))
     await rm(dataDirectory, { recursive: true, force: true })

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { startTestApi } from './helpers/test-ports.mjs'
 
 const projectDirectory = path.resolve(import.meta.dirname, '..')
 const adminEmail = 'routing-admin@mind.local'
@@ -25,7 +25,7 @@ async function waitForServer(baseUrl, timeoutMs = 15_000) {
 }
 
 async function stopServer(server) {
-  if (server.exitCode !== null) return
+  if (!server || server.exitCode !== null || server.signalCode !== null) return
   server.kill()
   await new Promise((resolve) => server.once('exit', resolve))
 }
@@ -159,32 +159,27 @@ test('새 대화와 일반 AI 위임의 전체 경로는 선택한 서브 머신
     mapId: 'legacy-map',
     cardId: 'legacy-card',
   }, { conversationId: 'main-sender', mapId: 'legacy-map', cardId: 'legacy-card', startedBy: 'user-admin', homeMachineId: 'desk-win' }]))
-  const port = 31_000 + Math.floor(Math.random() * 5_000)
-  const baseUrl = `http://127.0.0.1:${port}`
-  const server = spawn(process.execPath, ['server/index.mjs'], {
-    cwd: projectDirectory,
-    env: {
-      ...process.env,
-      MNP_DATA_DIR: dataDirectory,
-      MNP_WORKSPACE_POOL_REGISTRY: path.join(dataDirectory, 'absent-workspaces.json'),
-      MNP_API_HOST: '127.0.0.1',
-      MNP_API_PORT: String(port),
-      MNP_WEB_PORT: String(port),
-      // 실제 메인 MnP처럼 서브 AionCore에서 loopback이 아닌 주소다.
-      // 외부 대화 완료 주소는 이 값이 아니라 Runner의 loopback 릴레이를 써야 한다.
-      MNP_PUBLIC_URL: `http://192.0.2.10:${port}`,
-      MNP_MACHINE_ID: 'desk-win',
-      MNP_AIONUI_URL: 'http://127.0.0.1:9',
-      MNP_AIONUI_WEB_URL: 'http://main.example:7777',
-      MNP_ADMIN_EMAIL: adminEmail,
-      MNP_ADMIN_PASSWORD: adminPassword,
-    },
-    stdio: ['ignore', 'ignore', 'pipe'],
-  })
-  let diagnosticLog = ''
-  server.stderr.on('data', chunk => { diagnosticLog += chunk })
+  let server
 
   try {
+    const fixture = await startTestApi((port) => ({
+      cwd: projectDirectory,
+      env: {
+        ...process.env,
+        MNP_DATA_DIR: dataDirectory,
+        MNP_WORKSPACE_POOL_REGISTRY: path.join(dataDirectory, 'absent-workspaces.json'),
+        // 실제 메인 MnP처럼 서브 AionCore에서 loopback이 아닌 주소다.
+        // 외부 대화 완료 주소는 이 값이 아니라 Runner의 loopback 릴레이를 써야 한다.
+        MNP_PUBLIC_URL: `http://192.0.2.10:${port}`,
+        MNP_MACHINE_ID: 'desk-win',
+        MNP_AIONUI_URL: 'http://127.0.0.1:9',
+        MNP_AIONUI_WEB_URL: 'http://main.example:7777',
+        MNP_ADMIN_EMAIL: adminEmail,
+        MNP_ADMIN_PASSWORD: adminPassword,
+      },
+    }))
+    server = fixture.server
+    const { baseUrl } = fixture
     await waitForServer(baseUrl)
     const cookie = await login(baseUrl)
     assert.equal((await request(baseUrl, cookie, '/api/machines', 'POST', {
@@ -552,9 +547,9 @@ test('새 대화와 일반 AI 위임의 전체 경로는 선택한 서브 머신
     assert.equal(finalList.requestFailures[0].reasonCode, rejected.body.reasonCode)
     const failureRecords = await readFile(path.join(dataDirectory, '_ai-delegation-request-failures.json'), 'utf8')
     assert.equal(failureRecords.includes(privateInstruction), false)
-    assert.equal(diagnosticLog.includes(privateInstruction), false)
-    assert.match(diagnosticLog, /rejected-managed-fork/)
-    assert.match(diagnosticLog, /REMOTE_WORKSPACE_MAIN_POOL_UNAVAILABLE/)
+    assert.equal(fixture.diagnostics().includes(privateInstruction), false)
+    assert.match(fixture.diagnostics(), /rejected-managed-fork/)
+    assert.match(fixture.diagnostics(), /REMOTE_WORKSPACE_MAIN_POOL_UNAVAILABLE/)
   } finally {
     await stopServer(server)
     await rm(dataDirectory, { recursive: true, force: true })

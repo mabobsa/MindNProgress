@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { startTestApi } from './helpers/test-ports.mjs'
 
 const projectDirectory = path.resolve(import.meta.dirname, '..')
 
@@ -33,20 +33,20 @@ test('데이터 폴더에 연결 설정을 두면 Dooray 업무 미리보기가 
     return new Response(JSON.stringify({ header: { isSuccessful: true }, result: {
       subject: '외부 모듈 업무 ' + url.pathname + ' ' + (init?.headers?.Authorization ?? ''), project: { id: '11' }, taskNumber: 'EXT/1' } }), { status: 200 })
   }`)
-  const port = 30_000 + Math.floor(Math.random() * 10_000)
-  const baseUrl = `http://127.0.0.1:${port}`
-  const server = spawn(process.execPath, ['server/index.mjs'], {
-    cwd: projectDirectory,
-    env: { ...process.env, MNP_DATA_DIR: dataDirectory, MNP_API_HOST: '127.0.0.1', MNP_API_PORT: String(port), MNP_WEB_PORT: String(port),
-      MNP_DOORAY_API_KEY: 'transport-key', MNP_DOORAY_BASE_URL: `http://127.0.0.1:${upstream.address().port}`, MNP_MCP_USAGE_DISABLED: '1' },
-    stdio: 'ignore',
-  })
+  let server
   t.after(async () => {
-    if (server.exitCode === null) { const done = new Promise((resolve) => server.once('exit', resolve)); server.kill(); await done }
+    if (server?.exitCode === null && server.signalCode === null) { const done = new Promise((resolve) => server.once('exit', resolve)); server.kill(); await done }
     await new Promise((resolve) => upstream.close(resolve))
     await rm(dataDirectory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
     await rm(moduleFile, { force: true })
   })
+  const fixture = await startTestApi(() => ({
+    cwd: projectDirectory,
+    env: { ...process.env, MNP_DATA_DIR: dataDirectory,
+      MNP_DOORAY_API_KEY: 'transport-key', MNP_DOORAY_BASE_URL: `http://127.0.0.1:${upstream.address().port}`, MNP_MCP_USAGE_DISABLED: '1' },
+  }), { timeoutMs: 20_000 })
+  server = fixture.server
+  const { baseUrl } = fixture
   await waitForServer(baseUrl)
   const token = (await readFile(path.join(dataDirectory, '_integration-token'), 'utf8')).trim()
   const preview = async (postId) => {

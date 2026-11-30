@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { startTestApi } from './helpers/test-ports.mjs'
 
 const projectDirectory = path.resolve(import.meta.dirname, '..')
 
@@ -22,26 +22,22 @@ async function waitForServer(baseUrl, timeoutMs = 15_000) {
 }
 
 function startServer(dataDirectory, port) {
-  return spawn(process.execPath, ['server/index.mjs'], {
+  return startTestApi(() => ({
     cwd: projectDirectory,
     env: {
       ...process.env,
       MNP_DATA_DIR: dataDirectory,
-      MNP_API_HOST: '127.0.0.1',
-      MNP_API_PORT: String(port),
-      MNP_WEB_PORT: String(port),
       MNP_ADMIN_EMAIL: 'workspace-admin@mind.local',
       MNP_ADMIN_PASSWORD: 'workspace-admin-password',
       MNP_MACHINE_ID: 'history-main',
       MNP_WORKSPACE_POOL_REGISTRY: path.join(dataDirectory, 'absent-workspaces.json'),
     },
     windowsHide: true,
-    stdio: 'ignore',
-  })
+  }), { port })
 }
 
 async function stopServer(server) {
-  if (server.exitCode !== null) return
+  if (!server || server.exitCode !== null || server.signalCode !== null) return
   server.kill()
   await new Promise((resolve) => server.once('exit', resolve))
 }
@@ -73,11 +69,12 @@ async function workspaceRequest(baseUrl, cookie, method = 'GET', body, machineId
 
 test('최근 AI 작업공간을 로그인 계정별로 공유하고 서버 재시작 후에도 유지한다', { timeout: 45_000 }, async () => {
   const dataDirectory = await mkdtemp(path.join(tmpdir(), 'mindnprogress-ai-workspaces-'))
-  const port = 45_000 + Math.floor(Math.random() * 4_000)
-  const baseUrl = `http://127.0.0.1:${port}`
-  let server = startServer(dataDirectory, port)
+  let server
 
   try {
+    const initial = await startServer(dataDirectory)
+    server = initial.server
+    let { baseUrl } = initial
     await waitForServer(baseUrl)
     const unauthorized = await fetch(`${baseUrl}/api/integrations/aionui/workspaces`)
     assert.equal(unauthorized.status, 401)
@@ -156,7 +153,9 @@ test('최근 AI 작업공간을 로그인 계정별로 공유하고 서버 재�
     assert.deepEqual(ignoredMigrationAfterRemovingAll.body.workspaces, [])
 
     await stopServer(server)
-    server = startServer(dataDirectory, port)
+    const restartedServer = await startServer(dataDirectory, initial.port)
+    server = restartedServer.server
+    baseUrl = restartedServer.baseUrl
     await waitForServer(baseUrl)
     const adminCookieAfterRestart = await login(baseUrl, 'workspace-admin@mind.local', 'workspace-admin-password')
     const persisted = await workspaceRequest(baseUrl, adminCookieAfterRestart)
@@ -177,15 +176,16 @@ test('최근 AI 작업공간을 로그인 계정별로 공유하고 서버 재�
 
 test('최근 이력은 계정·머신별로 저장하고 구버전 서버 이력은 메인에만 이전한다', { timeout: 60_000 }, async () => {
   const dataDirectory = await mkdtemp(path.join(tmpdir(), 'mindnprogress-machine-workspaces-'))
-  const port = 45_000 + Math.floor(Math.random() * 4_000)
-  const baseUrl = `http://127.0.0.1:${port}`
   const historyFile = path.join(dataDirectory, '_ai-workspace-histories.json')
   await writeFile(historyFile, JSON.stringify([
     { userId: 'user-admin', workspaces: ['C:/legacy/main'] },
     { userId: 'user-admin', machineId: 'remote-two', workspaces: [] },
   ]))
-  let server = startServer(dataDirectory, port)
+  let server
   try {
+    const initial = await startServer(dataDirectory)
+    server = initial.server
+    let { baseUrl } = initial
     await waitForServer(baseUrl)
     const cookie = await login(baseUrl, 'workspace-admin@mind.local', 'workspace-admin-password')
     const api = async (route, method, body, accountCookie = cookie) => {
@@ -237,7 +237,9 @@ test('최근 이력은 계정·머신별로 저장하고 구버전 서버 이력
     // 뒤쪽에 구버전 기록이 남아 있어도 이미 저장된 머신별 기록을 덮어쓰지 않는다.
     const beforeRestart = JSON.parse(await readFile(historyFile, 'utf8'))
     await writeFile(historyFile, JSON.stringify([...beforeRestart, { userId: 'user-admin', workspaces: ['/obsolete/legacy'] }]))
-    server = startServer(dataDirectory, port)
+    const restartedServer = await startServer(dataDirectory, initial.port)
+    server = restartedServer.server
+    baseUrl = restartedServer.baseUrl
     await waitForServer(baseUrl)
     const restarted = await login(baseUrl, 'workspace-admin@mind.local', 'workspace-admin-password')
     assert.deepEqual((await workspaceRequest(baseUrl, restarted, 'GET', undefined, 'remote-one')).body.workspaces, ['/remote/new'])

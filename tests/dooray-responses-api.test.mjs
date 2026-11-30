@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { spawn } from 'node:child_process'
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { startTestApi } from './helpers/test-ports.mjs'
 import { checkDoorayResponseBrowser } from './helpers/doorayResponseBrowser.mjs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
@@ -154,25 +154,27 @@ test('로그인 계정의 실제 서버 API에서 제안 접수·삭제 초기�
       { id: 'task1', position: { x: 200, y: 0 }, data: { label: '베팅', kind: 'task', description: '금액 표시 정책', progress: 0, status: 'planned',
         taskUrl: item.url, aiConversationId: 'existing-chat', aiConversations: [{ conversationId: 'existing-chat', skills: [], mcpServers: [] }] } }],
     edges: [{ id: 'edge1', source: 'root1', target: 'task1' }] }))
-  const port = 20_000 + Math.floor(Math.random() * 8000)
-  const baseUrl = `http://127.0.0.1:${port}`
   const password = 'response-test-password'
-  let serverErrors = ''
-  const server = spawn(process.execPath, ['server/index.mjs'], { cwd: projectDirectory, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env: {
-    ...process.env, MNP_DATA_DIR: directory, MNP_API_HOST: '127.0.0.1', MNP_API_PORT: String(port), MNP_WEB_PORT: String(port),
-    MNP_WORKSPACE_POOL_REGISTRY: registryFile,
-    MNP_ADMIN_PASSWORD: password, MNP_DOORAY_API_KEY: 'test-only', MNP_DOORAY_BASE_URL: upstreamUrl, MNP_AIONUI_URL: upstreamUrl, MNP_AIONUI_WEB_URL: upstreamUrl,
-  } })
-  server.stderr.on('data', (chunk) => { serverErrors += chunk })
+  let server
   t.after(async () => {
-    server.kill()
-    await new Promise((resolve) => { if (server.exitCode !== null) resolve(); else server.once('exit', resolve) })
+    if (server?.exitCode === null && server.signalCode === null) {
+      const done = new Promise((resolve) => server.once('exit', resolve))
+      server.kill()
+      await done
+    }
     upstream.closeAllConnections()
     await new Promise((resolve) => upstream.close(resolve))
     await rm(directory, { recursive: true, force: true })
   })
+  const fixture = await startTestApi(() => ({ cwd: projectDirectory, windowsHide: true, env: {
+    ...process.env, MNP_DATA_DIR: directory,
+    MNP_WORKSPACE_POOL_REGISTRY: registryFile,
+    MNP_ADMIN_PASSWORD: password, MNP_DOORAY_API_KEY: 'test-only', MNP_DOORAY_BASE_URL: upstreamUrl, MNP_AIONUI_URL: upstreamUrl, MNP_AIONUI_WEB_URL: upstreamUrl,
+  } }))
+  server = fixture.server
+  const { baseUrl } = fixture
   try { await waitFor(async () => (await fetch(`${baseUrl}/api/health`)).ok) }
-  catch (failure) { throw new Error(`${failure.message}\n${serverErrors}`) }
+  catch (failure) { throw new Error(`${failure.message}\n${fixture.diagnostics()}`) }
   const endpoint = `${baseUrl}/api/integrations/dooray/mentions/responses`
   assert.equal((await fetch(endpoint)).status, 401)
   const login = await fetch(`${baseUrl}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'admin@mind.local', password }) })

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { startTestApi } from './helpers/test-ports.mjs'
 
 const projectDirectory = path.resolve(import.meta.dirname, '..')
 const adminEmail = 'runner-reject-admin@mind.local'
@@ -12,7 +12,7 @@ const adminPassword = 'runner-reject-password'
 const legacyId = 'v1:child-card:legacy'
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-async function waitForServer(baseUrl, server, timeoutMs = 15_000) {
+async function waitForServer(baseUrl, fixture, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     try {
@@ -22,34 +22,27 @@ async function waitForServer(baseUrl, server, timeoutMs = 15_000) {
     }
     await pause(100)
   }
-  throw new Error(`Runner 거부 검증 서버가 시작되지 않았습니다. ${server.diagnostics}`)
+  throw new Error(`Runner 거부 검증 서버가 시작되지 않았습니다. ${fixture.diagnostics()}`)
 }
 
 function startServer(dataDirectory, port) {
-  const server = spawn(process.execPath, ['server/index.mjs'], {
+  return startTestApi(() => ({
     cwd: projectDirectory,
     env: {
       ...process.env,
       MNP_DATA_DIR: dataDirectory,
       MNP_WORKSPACE_POOL_REGISTRY: path.join(dataDirectory, 'absent-workspaces.json'),
-      MNP_API_HOST: '127.0.0.1',
-      MNP_API_PORT: String(port),
-      MNP_WEB_PORT: String(port),
       MNP_MACHINE_ID: 'desk-win',
       MNP_AIONUI_URL: 'http://127.0.0.1:9',
       MNP_AI_DELEGATION_POLL_INTERVAL_MS: '500',
       MNP_ADMIN_EMAIL: adminEmail,
       MNP_ADMIN_PASSWORD: adminPassword,
     },
-    stdio: ['ignore', 'ignore', 'pipe'],
-  })
-  server.diagnostics = ''
-  server.stderr.on('data', (chunk) => { server.diagnostics += chunk })
-  return server
+  }), { port })
 }
 
 async function stopServer(server) {
-  if (!server || server.exitCode !== null) return
+  if (!server || server.exitCode !== null || server.signalCode !== null) return
   server.kill()
   await new Promise((resolve) => server.once('exit', resolve))
 }
@@ -101,13 +94,14 @@ function startRunner(baseUrl, token, resolve) {
 
 test('콜론 실행 ID로 멈춘 서브 머신 위임은 원인을 남기고 대상 대화가 끝난 뒤에만 사용자 종료할 수 있다', { timeout: 90_000 }, async () => {
   const dataDirectory = await mkdtemp(path.join(tmpdir(), 'mnp-runner-reject-'))
-  const port = 36_000 + Math.floor(Math.random() * 4_000)
-  const baseUrl = `http://127.0.0.1:${port}`
-  let server = startServer(dataDirectory, port)
+  let server
   let runner = null
 
   try {
-    await waitForServer(baseUrl, server)
+    const initial = await startServer(dataDirectory)
+    server = initial.server
+    let { baseUrl } = initial
+    await waitForServer(baseUrl, initial)
     let cookie = await login(baseUrl)
     assert.equal((await request(baseUrl, cookie, '/api/machines', 'POST', {
       machineId: 'macbook', label: '개발 맥북', platform: 'darwin',
@@ -152,8 +146,10 @@ test('콜론 실행 ID로 멈춘 서브 머신 위임은 원인을 남기고 대
       workspaceLease: null, createdAt, updatedAt: createdAt,
     }]))
 
-    server = startServer(dataDirectory, port)
-    await waitForServer(baseUrl, server)
+    const restartedServer = await startServer(dataDirectory, initial.port)
+    server = restartedServer.server
+    baseUrl = restartedServer.baseUrl
+    await waitForServer(baseUrl, restartedServer)
     cookie = await login(baseUrl)
     let childRuntime = { state: 'running', is_processing: true, turn_id: 'turn-child' }
     runner = startRunner(baseUrl, runnerToken, ({ pathname }) => {
@@ -180,7 +176,7 @@ test('콜론 실행 ID로 멈춘 서브 머신 위임은 원인을 남기고 대
       legacy = (await listDelegations()).delegations.find((item) => item.id === legacyId)
       if (!legacy?.runnerRejection) await pause(100)
     }
-    assert.ok(legacy?.runnerRejection, server.diagnostics)
+    assert.ok(legacy?.runnerRejection, restartedServer.diagnostics())
     assert.equal(legacy.state, 'starting')
     assert.equal(legacy.runnerRejection.code, 'RUNNER_OPERATION_REJECTED')
     assert.equal(legacy.runnerRejection.operationId, legacyId)

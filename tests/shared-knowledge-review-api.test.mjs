@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { startTestApi } from './helpers/test-ports.mjs'
 import { sharedKnowledgeSha256 } from '../server/lib/sharedKnowledgeReview.mjs'
 
 const projectDirectory = path.resolve(import.meta.dirname, '..')
@@ -24,21 +24,18 @@ async function waitForServer(baseUrl, timeoutMs = 15_000) {
 
 test('검토 문맥 조회와 해시 조건부 일괄 저장을 원자적으로 처리한다', { timeout: 30_000 }, async () => {
   const dataDirectory = await mkdtemp(path.join(tmpdir(), 'mindnprogress-shared-knowledge-review-'))
-  const port = 30_000 + Math.floor(Math.random() * 10_000)
-  const baseUrl = `http://127.0.0.1:${port}`
-  const server = spawn(process.execPath, ['server/index.mjs'], {
-    cwd: projectDirectory,
-    env: {
-      ...process.env,
-      MNP_DATA_DIR: dataDirectory,
-      MNP_API_HOST: '127.0.0.1',
-      MNP_API_PORT: String(port),
-      MNP_WEB_PORT: String(port),
-    },
-    stdio: 'ignore',
-  })
+  let server
 
   try {
+    const fixture = await startTestApi(() => ({
+      cwd: projectDirectory,
+      env: {
+        ...process.env,
+        MNP_DATA_DIR: dataDirectory,
+      },
+    }))
+    server = fixture.server
+    const { baseUrl } = fixture
     await waitForServer(baseUrl)
     const token = (await readFile(path.join(dataDirectory, '_integration-token'), 'utf8')).trim()
     const headers = {
@@ -223,7 +220,7 @@ test('검토 문맥 조회와 해시 조건부 일괄 저장을 원자적으로 
     assert.equal(staleContext.card.reviewState, 'stale')
     assert.deepEqual(staleContext.comments, [])
   } finally {
-    if (server.exitCode === null) {
+    if (server?.exitCode === null && server.signalCode === null) {
       server.kill()
       await new Promise((resolve) => server.once('exit', resolve))
     }

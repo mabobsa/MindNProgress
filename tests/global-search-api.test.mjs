@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { randomBytes, scryptSync } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { startTestApi } from './helpers/test-ports.mjs'
 
 const projectDirectory = path.resolve(import.meta.dirname, '..')
 
@@ -50,26 +50,23 @@ function storedUser(id, name, email, role, password) {
 
 test('전체 검색 API가 활성 문서·댓글·Ref 최신값과 커서 카탈로그를 권한 안에서 제공한다', { timeout: 30_000 }, async () => {
   const dataDirectory = await mkdtemp(path.join(tmpdir(), 'mindnprogress-global-search-'))
-  const port = 35_000 + Math.floor(Math.random() * 4_000)
-  const baseUrl = `http://127.0.0.1:${port}`
   const accountPassword = 'GlobalSearch!2026'
   await writeFile(path.join(dataDirectory, '_users.json'), `${JSON.stringify([
     storedUser('user-editor', '검색 편집자', 'search-editor@mind.local', 'editor', accountPassword),
     storedUser('user-viewer', '검색 뷰어', 'search-viewer@mind.local', 'viewer', accountPassword),
   ], null, 2)}\n`, 'utf8')
-  const server = spawn(process.execPath, ['server/index.mjs'], {
-    cwd: projectDirectory,
-    env: {
-      ...process.env,
-      MNP_DATA_DIR: dataDirectory,
-      MNP_API_HOST: '127.0.0.1',
-      MNP_API_PORT: String(port),
-      MNP_WEB_PORT: String(port),
-    },
-    stdio: 'ignore',
-  })
+  let server
 
   try {
+    const fixture = await startTestApi(() => ({
+      cwd: projectDirectory,
+      env: {
+        ...process.env,
+        MNP_DATA_DIR: dataDirectory,
+      },
+    }))
+    server = fixture.server
+    const { baseUrl } = fixture
     await waitForServer(baseUrl)
     assert.equal((await fetch(`${baseUrl}/api/search?q=검색`)).status, 401)
     const token = (await readFile(path.join(dataDirectory, '_integration-token'), 'utf8')).trim()
@@ -202,7 +199,7 @@ test('전체 검색 API가 활성 문서·댓글·Ref 최신값과 커서 카탈
     assert.equal(await readFile(sourceFile, 'utf8'), beforeSource)
     assert.equal(await readFile(placementFile, 'utf8'), beforePlacement)
   } finally {
-    if (server.exitCode === null) {
+    if (server?.exitCode === null && server.signalCode === null) {
       server.kill()
       await new Promise((resolve) => server.once('exit', resolve))
     }

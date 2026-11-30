@@ -1956,7 +1956,7 @@ async function main() {
     conversationId: z.string().min(1).max(120).optional().describe('resume일 때 대상 대화. 기본은 primaryConversationId이며 생략 가능. auxiliary는 연결된 보조 대화 ID를 반드시 지정'),
     conversationAssessmentId: z.string().regex(/^[a-f0-9]{64}$/).optional().describe('resume일 때 mindnprogress_list_ai_conversations가 대상 루트 대화의 contextHealth.assessmentId로 반환한 최신 평가 ID'),
     ...contextOverrideArgument('지시 기록'),
-    machineId: z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/).optional().describe('new일 때 실행할 머신. resume은 기존 대화의 머신으로 고정됩니다.'),
+    machineId: z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/).optional().describe('new일 때 실행할 머신. 생략하면 기존 담당 대화의 머신, 없으면 현재 총괄 대화가 서브 머신에서 실행 중일 때 그 머신, 그 밖에는 편집자의 기본 머신을 사용합니다. resume은 기존 대화의 머신으로 고정됩니다.'),
     instruction: z.string().min(1).max(100000).describe('대상 문서 AI가 수행할 작업·제외 범위·완료 및 회신 조건. 승인 범위를 넘는 변경은 포함하지 않습니다. 사용자 승인 발언과 승인 출처는 approvalEvidence에만 전달하며 동일 전문을 반복하지 않습니다.'),
     replyTarget: z.union([
       z.object({ mode: z.literal('origin') }),
@@ -2021,7 +2021,7 @@ async function main() {
     conversationId: z.string().min(1).max(120).optional().describe('resume일 때 이어갈 대상 카드의 conversationId'),
     conversationAssessmentId: z.string().regex(/^[a-f0-9]{64}$/).optional().describe('일반 resume일 때 mindnprogress_list_ai_conversations가 해당 대화의 contextHealth.assessmentId로 반환한 최신 평가 ID. 중단된 동일 위임의 직접 재개에는 생략 가능'),
     ...contextOverrideArgument('위임 기록'),
-    machineId: z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/).optional().describe('실행할 머신 ID. 생략하면 편집자의 기본 머신을 사용하고 resume은 기존 대화의 homeMachineId로 고정됩니다. 승인된 원격 풀도 지원합니다. worker 배정이 필수면 workspacePoolId를 함께 지정하세요. machineId만으로 풀 배정을 요구하지는 않습니다.'),
+    machineId: z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/).optional().describe('실행할 머신 ID. 생략하면 현재 AI 대화가 서브 머신에서 실행 중일 때 그 머신, 메인 머신이면 편집자의 기본 머신을 사용하고 resume은 기존 대화의 homeMachineId로 고정됩니다. 승인된 원격 풀도 지원합니다. worker 배정이 필수면 workspacePoolId를 함께 지정하세요. machineId만으로 풀 배정을 요구하지는 않습니다.'),
     workspacePoolId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/).optional().describe('worker lease가 필수인 경우 최신 get_ai_workspace_pool의 poolId를 지정합니다. new와 resume 모두 적용하며 기존 담당을 재사용해도 풀 배정을 요구합니다. newConversation.workspace는 함께 지정하지 마세요. 서버가 worker를 선택하며 미승인·만료·머신/풀 불일치는 일반 대화 실행으로 우회하지 않고 거부합니다.'),
     instruction: z.string().min(1).max(100000).describe('같은 문서의 하위 AI가 제안에 그치지 않고 실제로 수행할 작업 범위·허용 작업·제외 범위·완료 조건. 분석·제안만 맡기는 경우 구현·추가 위임 금지를 명시합니다.'),
     decisionReason: z.string().min(1).max(1000).describe('이 기존 대화를 선택했거나 새 대화가 필요하다고 판단한 근거'),

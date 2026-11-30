@@ -2,6 +2,7 @@ import { mainMachineAllowed, conversationOwners, conversationOwnedBy, conversati
 import { createServer } from 'node:http'
 import { aiDelegationNotificationStatus, withAiDelegationNotificationStatus } from './lib/aiDelegationNotifications.mjs'
 import { createAiConversationRemoval, conversationRemovalError, readConversationArchiveState } from './lib/aiConversationRemoval.mjs'
+import { chooseNewConversationMachine } from './lib/newConversationMachine.mjs'
 import { createAiConversationConnection, conversationConnectionError } from './lib/aiConversationConnection.mjs'
 import { createDocumentReadStore } from './lib/documentReadStore.mjs'
 import { mapFields, referenceTargets, reviewMap, commentProjection, commentPage } from './lib/readProjections.mjs'
@@ -89,6 +90,7 @@ import {
   createAiDelegationPolicyStore,
   aiDelegationPolicy as defaultAiDelegationPolicy,
   aiDelegationPolicyPublicView,
+  aiDelegationMachineOverridesPublicView,
   parseAiDelegationPolicyRequest,
   resolveAiDelegationPolicyRule,
 } from './lib/aiDelegationPolicy.mjs'
@@ -994,6 +996,18 @@ function resolveTargetMachineForUser(user, requestedMachineId = '') {
   const machine = targets.machines.find((candidate) => candidate.machineId === machineId)
   if (!machine) throw new SubMachinePayloadError('선택한 실행 머신을 사용할 수 없습니다.')
   return { machineId, machine, targets }
+}
+
+// 위임·그룹 지시가 새 대화를 만들 머신을 정한다. 우선순위는 chooseNewConversationMachine(명시 > 기존 담당 머신 >
+// 요청한 AI 대화의 서브 머신 > 편집자 기본 머신)를 따르고, 고른 머신을 쓸 수 없으면 다른 머신으로 바꾸지 않고 거부한다.
+function resolveNewConversationMachine(user, { requestedMachineId = '', preferredMachineId = '', requesterMachineId = '' } = {}) {
+  const choice = chooseNewConversationMachine({ requestedMachineId, preferredMachineId, requesterMachineId, mainMachineId: machineRegistry.mainMachineId })
+  try {
+    return { ...resolveTargetMachineForUser(user, choice.machineId), machineSource: choice.machineSource }
+  } catch (error) {
+    if (choice.machineSource !== 'requester-machine' || !(error instanceof SubMachinePayloadError)) throw error
+    throw new SubMachinePayloadError(`현재 AI 대화가 실행 중인 ${machineLabel(choice.machineId)}에 새 대화를 만들 수 없습니다. 분산 작업 설정과 머신 연결을 확인하거나 machineId로 실행할 머신을 지정하세요.`)
+  }
 }
 
 function machineLabel(machineId) {
@@ -3626,6 +3640,10 @@ async function sendAiDelegationResponse(response, statusCode, reasonCode, messag
   const context = aiDelegationRequestContexts.get(response)
   // 접수한 위임에는 서버가 적용한 위임 규칙을 함께 알린다. AI 대화에 규칙을 따로 전달하지 않기 위해서다.
   if (statusCode < 400 && context?.aiPolicy && !Object.hasOwn(payload, 'aiPolicy')) payload = { ...payload, aiPolicy: context.aiPolicy }
+  // 새 대화를 만든 머신의 결정 근거(requested·requester-machine·editor-default 등)도 알린다.
+  if (statusCode < 400 && context?.targetMachineSource && !Object.hasOwn(payload, 'targetMachineSource')) {
+    payload = { ...payload, targetHomeMachineId: context.targetHomeMachineId, targetMachineSource: context.targetMachineSource }
+  }
   if (statusCode >= 400) message = safeDelegationFailureMessage(message, context?.instruction)
   if (statusCode >= 400 && context) {
     console.warn('[AI delegation request failure]', JSON.stringify({ requestId: context.requestId,
@@ -12368,11 +12386,28 @@ const server = createServer(runtimeLifecycle.request((request, response) => with
 
         // 구형 호출도 담당 모델 검증을 생략하지 않는다. 기존 요청의 멱등 서명은 위에서 유지한다.
         aiPolicyRequest ??= { workType: instructionType === 'validation' ? 'review' : 'other', analysisDepth: 'standard', override: null }
-        const aiPolicySnapshot = aiDelegationPolicies.get().policy
+        const primaryBeforeRequest = primaryAiConversationIdFromData(targetCard.data)
+        // 규칙 표는 지시를 실행할 머신의 것을 쓴다. 담당 후보 판단에 규칙이 먼저 필요하므로 머신을 미리 정한다.
+        // 기존 대화(현재 담당·지정한 보조 대화)에 지시하면 그 대화의 머신, 새 대화는 명시 > 총괄 대화의 서브 머신 > 편집자 기본 머신이다.
+        // 담당이 규칙과 맞지 않아 새 대화로 바뀌어도 기존 담당 머신에 만들므로 같은 표가 맞다(machineId를 명시한 경우만 다를 수 있다).
+        // 새 대화 머신을 정할 수 없는 요청은 뒤의 머신 확인에서 같은 이유로 거부된다.
+        const aiPolicyConversationId = targetConversationRole === 'primary' ? primaryBeforeRequest
+          : strategy === 'resume' ? requestedConversationId : ''
+        let aiPolicyMachineId = ''
+        if (aiPolicyConversationId) {
+          aiPolicyMachineId = conversationHomeMachineId(aiPolicyConversationId,
+            aiConversationLinksFromData(targetCard.data).find((link) => link.conversationId === aiPolicyConversationId))
+        } else {
+          try {
+            aiPolicyMachineId = resolveNewConversationMachine(user, { requestedMachineId: body.machineId,
+              requesterMachineId: conversationHomeMachineId(source.conversationId, source) }).machineId
+          } catch (error) { if (!(error instanceof SubMachinePayloadError)) throw error }
+        }
+        const aiPolicyTable = aiDelegationPolicies.forMachine(aiPolicyMachineId)
+        const aiPolicySnapshot = aiPolicyTable.policy
         const aiPolicyCardLevel = aiDelegationCardLevel(targetCard.id, documentRoot(targetMap)?.id)
         const aiPolicyRule = !aiPolicyRequest.override
           ? resolveAiDelegationPolicyRule(aiPolicyRequest, aiPolicyCardLevel, aiPolicySnapshot) : null
-        const primaryBeforeRequest = primaryAiConversationIdFromData(targetCard.data)
         let primaryResolution = null
         const inspectedConversations = new Map()
         try {
@@ -12409,12 +12444,19 @@ const server = createServer(runtimeLifecycle.request((request, response) => with
         }
 
         let targetHomeMachineId
+        let targetMachineSource = null
         try {
           const chosenLink = aiConversationLinksFromData(targetCard.data).find((link) => link.conversationId === requestedConversationId)
           const previousLink = aiConversationLinksFromData(targetCard.data).find((link) => link.conversationId === primaryBeforeRequest)
+          const newMachine = strategy === 'resume' ? null : resolveNewConversationMachine(user, {
+            requestedMachineId: body.machineId,
+            preferredMachineId: primaryResolution && primaryBeforeRequest ? conversationHomeMachineId(primaryBeforeRequest, previousLink) : '',
+            requesterMachineId: conversationHomeMachineId(source.conversationId, source),
+          })
+          targetMachineSource = newMachine?.machineSource ?? 'existing-conversation'
           targetHomeMachineId = strategy === 'resume'
             ? conversationHomeMachineId(requestedConversationId, chosenLink)
-            : resolveTargetMachineForUser(user, body.machineId || (primaryResolution ? conversationHomeMachineId(primaryBeforeRequest, previousLink) : undefined)).machineId
+            : newMachine.machineId
           if (strategy === 'resume') {
             assertConversationOwner(user, requestedConversationId, chosenLink)
             const requestedMachineId = String(body.machineId ?? '').trim()
@@ -12503,7 +12545,7 @@ const server = createServer(runtimeLifecycle.request((request, response) => with
         const resumeRuntimePolicy = delegationResumeRuntimePolicy(strategy, aiPolicyRule)
         applyDelegationRuntimeSelection(selection, resumeRuntimePolicy)
         const aiPolicyView = aiPolicyRequest ? aiDelegationPolicyView({
-          request: aiPolicyRequest, cardLevel: aiPolicyCardLevel, rule: aiPolicyRule, selection, policy: aiPolicySnapshot,
+          request: aiPolicyRequest, cardLevel: aiPolicyCardLevel, rule: aiPolicyRule, selection, policy: aiPolicySnapshot, scope: aiPolicyTable.scope,
           adjustments: strategy === 'new' && aiPolicyRule ? aiDelegationPolicyAdjustments(body.newConversation, selection) : [],
           resumeConversion: primaryResolution?.strategy === 'new' ? { conversationId: primaryBeforeRequest, currentModelId: primaryResolution.currentModelId, expectedModelId: primaryResolution.expectedModelId } : null,
         }) : null
@@ -12598,6 +12640,7 @@ const server = createServer(runtimeLifecycle.request((request, response) => with
           reason.reasonCode,
           reason.message,
           { instruction: groupDocumentInstructionPublicView(delivered, { includeContent: true }), repeated: false,
+            targetHomeMachineId, targetMachineSource,
             ...(aiPolicyView ? { aiPolicy: { ...aiPolicyView, ...(primaryResolution ? { primaryResolution } : {}) } } : {}) },
         )
       })
@@ -12747,6 +12790,7 @@ const server = createServer(runtimeLifecycle.request((request, response) => with
         if (strategy === 'resume' && conversationId) {
           assertConversationOwner(user, conversationId)
           targetHomeMachineId = conversationHomeMachineId(conversationId)
+          requestContext.targetMachineSource = 'existing-conversation'
           const requestedResumeMachineId = String(body.machineId ?? '').trim()
           const normalizedResumeMachineId = normalizeMachineId(requestedResumeMachineId)
           if (requestedResumeMachineId && !normalizedResumeMachineId) {
@@ -12761,7 +12805,10 @@ const server = createServer(runtimeLifecycle.request((request, response) => with
           }
           resolveTargetMachineForUser(user, targetHomeMachineId)
         } else {
-          targetHomeMachineId = resolveTargetMachineForUser(user, body.machineId).machineId
+          // 서브 머신 AI가 machineId를 생략하면 같은 서브 머신에 새 대화를 만든다(메인 머신 대화는 기존처럼 편집자 기본 머신).
+          const newMachine = resolveNewConversationMachine(user, { requestedMachineId: body.machineId, requesterMachineId: parentHomeMachineId })
+          targetHomeMachineId = newMachine.machineId
+          requestContext.targetMachineSource = newMachine.machineSource
         }
       } catch (error) {
         if (error instanceof SubMachinePayloadError) return sendAiDelegationResponse(
@@ -12956,7 +13003,9 @@ const server = createServer(runtimeLifecycle.request((request, response) => with
       let targetConversationId = conversationId
       let appliedContextOverride = null
       // 문서 루트만 상위 카드 규칙을 쓰고, 하위에 다시 위임하는 중간 카드는 하위 카드 규칙을 쓴다.
-      const aiPolicySnapshot = aiDelegationPolicies.get().policy
+      // 서브 머신 전용 규칙이 있으면 대상 머신의 표를 쓴다(없으면 기본 표).
+      const aiPolicyTable = aiDelegationPolicies.forMachine(targetHomeMachineId)
+      const aiPolicySnapshot = aiPolicyTable.policy
       const aiPolicyCardLevel = aiPolicyRequest ? aiDelegationCardLevel(targetCard.id, documentRoot(map)?.id) : null
       const aiPolicyRule = aiPolicyRequest && !aiPolicyRequest.override
         ? resolveAiDelegationPolicyRule(aiPolicyRequest, aiPolicyCardLevel, aiPolicySnapshot) : null
@@ -12997,8 +13046,12 @@ const server = createServer(runtimeLifecycle.request((request, response) => with
           const chosenLink = aiConversationLinksFromData(targetCard.data).find((link) => link.conversationId === targetConversationId)
           assertConversationOwner(user, targetConversationId, chosenLink)
           targetHomeMachineId = resolveTargetMachineForUser(user, conversationHomeMachineId(targetConversationId, chosenLink)).machineId
+          requestContext.targetMachineSource = 'existing-conversation'
           if (!await aionCoreSupportsExplicitCompletionAfterInterruption(targetHomeMachineId)) return sendAiDelegationResponse(
             response, 503, 'AIONCORE_EXPLICIT_COMPLETION_UNAVAILABLE', '담당 대화 머신의 AionCore를 최신 빌드로 재기동해 주세요.')
+        } else if (aiPolicyResumeConversion) {
+          // 이어 가려던 대화가 규칙 모델과 달라 새 대화로 바꿨다. 그 대화의 머신(요청이 고른 머신)에 만든다.
+          requestContext.targetMachineSource = 'resume-target-machine'
         }
         // 실패 후 재접수는 자동 선택 전의 요청 전략·대화를 기준으로 확인한다.
         requestContext.targetHomeMachineId = targetHomeMachineId
@@ -13083,7 +13136,7 @@ const server = createServer(runtimeLifecycle.request((request, response) => with
       const resumeRuntimePolicy = delegationResumeRuntimePolicy(strategy, aiPolicyRule, interruptedResume)
       applyDelegationRuntimeSelection(selection, resumeRuntimePolicy)
       if (aiPolicyRequest) requestContext.aiPolicy = aiDelegationPolicyView({
-        request: aiPolicyRequest, cardLevel: aiPolicyCardLevel, rule: aiPolicyRule, selection, policy: aiPolicySnapshot,
+        request: aiPolicyRequest, cardLevel: aiPolicyCardLevel, rule: aiPolicyRule, selection, policy: aiPolicySnapshot, scope: aiPolicyTable.scope,
         adjustments: strategy === 'new' && aiPolicyRule ? aiDelegationPolicyAdjustments(body.newConversation, selection) : [],
         resumeConversion: aiPolicyResumeConversion,
       })
@@ -13935,16 +13988,25 @@ const server = createServer(runtimeLifecycle.request((request, response) => with
       const user = requireSignedInUser(request, response)
       if (!user) return
       if (!canEdit(user)) return sendJson(response, 403, { error: '편집자만 AI 위임 규칙을 확인하고 바꿀 수 있습니다.' })
+      // 서브 머신 전용 규칙은 등록된 서브 머신만 대상이다. 화면은 메인(기본 규칙)과 서브 머신 탭을 만든다.
+      // 등록 정보에는 역할 필드가 없고 mainMachineId 하나로 메인을 정하므로, 메인이 아닌 등록 머신이 서브 머신이다.
+      const subMachineIds = () => new Set(machineRegistry.machines
+        .filter((machine) => machine.machineId !== machineRegistry.mainMachineId).map((machine) => machine.machineId))
       const policyResponse = (state) => ({
         policy: aiDelegationPolicyPublicView(state.policy), revision: state.revision, source: state.source,
         updatedAt: state.updatedAt, updatedBy: state.updatedBy, defaults: aiDelegationPolicyPublicView(defaultAiDelegationPolicy),
+        machineOverrides: aiDelegationMachineOverridesPublicView(state.machineOverrides),
+        mainMachineId: machineRegistry.mainMachineId,
+        machines: machineRegistry.machines.map((machine) => ({ machineId: machine.machineId, label: machine.label ?? machine.machineId,
+          role: machine.machineId === machineRegistry.mainMachineId ? 'main' : 'sub', enabled: machine.enabled !== false })),
       })
       if (request.method === 'GET') return sendJson(response, 200, policyResponse(aiDelegationPolicies.get()))
       if (request.method === 'PUT') {
         const body = await readJsonBody(request)
         try {
-          const saved = await aiDelegationPolicies.set({ rules: body?.rules, defaultModes: body?.defaultModes },
-            { baseRevision: String(body?.baseRevision ?? ''), actor: publicUser(user) })
+          const saved = await aiDelegationPolicies.set({ rules: body?.rules, defaultModes: body?.defaultModes,
+            ...(body?.machineOverrides !== undefined ? { machineOverrides: body.machineOverrides } : {}) },
+          { baseRevision: String(body?.baseRevision ?? ''), actor: publicUser(user), allowedMachineIds: subMachineIds() })
           console.info('[AI delegation policy saved]', JSON.stringify({ revision: saved.revision, updatedBy: user.id }))
           return sendJson(response, 200, policyResponse(saved))
         } catch (error) {
@@ -13954,6 +14016,46 @@ const server = createServer(runtimeLifecycle.request((request, response) => with
         }
       }
       return sendJson(response, 405, { error: '지원하지 않는 요청입니다.' })
+    }
+
+    // 머신별 기본 Claude 계정. 「AI 위임 규칙」의 머신 탭에서 대화를 시작하지 않고 지정한다.
+    // others는 문서·카드 대화와 AI 위임, coordinator는 그룹 총괄 대화의 기본 계정이다. 빈 값이면 지정을 해제한다.
+    if (url.pathname === '/api/account/claude-account-policy') {
+      const user = requireSignedInUser(request, response)
+      if (!user) return
+      if (!canEdit(user)) return sendJson(response, 403, { error: '편집자만 기본 Claude 계정을 바꿀 수 있습니다.' })
+      if (request.method !== 'PUT') return sendJson(response, 405, { error: '지원하지 않는 요청입니다.' })
+      const body = await readJsonBody(request)
+      const role = String(body?.role ?? '')
+      if (!['others', 'coordinator'].includes(role)) return sendJson(response, 400, { error: '기본 계정의 용도가 올바르지 않습니다.' })
+      const machineId = normalizeMachineId(body?.machineId)
+      const machine = machineId ? findMachine(machineRegistry, machineId) : null
+      if (!machine || (machineId !== machineRegistry.mainMachineId && !machineAccessibleByUser(user, machineId))) {
+        return sendJson(response, 404, { error: '사용할 수 있는 실행 머신이 아닙니다.' })
+      }
+      const accountId = String(body?.accountId ?? '').trim()
+      if (accountId) {
+        // 그 머신의 AionCore 계정 목록에 있는 계정만 저장한다. 목록을 확인하지 못하면 저장하지 않는다.
+        let accounts
+        try {
+          const agents = await fetchAionUiOn(machineId, '/api/agents/management')
+          accounts = (Array.isArray(agents) ? agents : []).flatMap((agent) => normalizeClaudeAccounts(agent) ?? [])
+        } catch (error) {
+          throwIfRuntimeStopping(error, runtimeLifecycle.signal)
+          return sendJson(response, 503, { error: `${machine.label ?? machineId}의 Claude 계정 목록을 확인하지 못해 저장하지 않았습니다.` })
+        }
+        if (!accounts.some((account) => account.id === accountId)) {
+          return sendJson(response, 409, { error: `${machine.label ?? machineId}에서 해당 Claude 계정을 찾을 수 없어 저장하지 않았습니다.` })
+        }
+      }
+      try {
+        await aiClaudeAccountPolicy.set(machineId, role, accountId)
+      } catch (error) {
+        if (error.status) return sendJson(response, error.status, { error: error.message })
+        throw error
+      }
+      console.info('[Claude account policy saved]', JSON.stringify({ machineId, role, accountId: accountId || null, updatedBy: user.id }))
+      return sendJson(response, 200, { machineId, claudeAccountPolicy: aiClaudeAccountPolicy.get(machineId) })
     }
 
     // 분산 작업은 사용자가 계정 설정에서 켤 때만 동작한다. 끈 상태에서는 메인 머신만 대상으로 남는다.
@@ -14380,6 +14482,7 @@ const server = createServer(runtimeLifecycle.request((request, response) => with
           distributedWorkSettings.set(userId, { ...settings, defaultMachineId: null })
         }
         await Promise.all([persistMachineRegistry(), persistDistributedWorkSettings()])
+        await aiDelegationPolicies.removeMachine(removedMachineId)
         return sendJson(response, 200, machineRegistryResponse(user))
       }
 

@@ -23,6 +23,22 @@
 .ai-delegation-policy-modes h4 { margin: 0; color: #37313e; font-size: 10px; }
 .ai-delegation-policy-modes p { margin: 0; color: #a49eaa; font-size: 8px; line-height: 1.6; }
 
+/* 머신 탭: 기본 규칙(메인)과 서브 머신 전용 규칙을 나눠 편집한다. */
+.ai-delegation-policy-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.ai-delegation-policy-tabs button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 7px 12px; color: #5f5866; border: 1px solid #ddd9e4; border-radius: 8px; background: white; font-size: 9px; font-weight: 700; cursor: pointer; }
+.ai-delegation-policy-tabs button small { color: #a49eaa; font-size: 8px; font-weight: 500; }
+.ai-delegation-policy-tabs button.active { color: #5d50ca; border-color: #b9b0ef; background: #f4f2ff; }
+.ai-delegation-policy-override-toggle { display: flex; align-items: center; gap: 7px; color: #37313e; font-size: 10px; font-weight: 700; }
+.ai-delegation-policy-claude { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 9px 14px; padding: 12px; border: 1px solid #ece9f0; border-radius: 9px; }
+.ai-delegation-policy-claude > h4, .ai-delegation-policy-claude > p, .ai-delegation-policy-claude > .ai-delegation-policy-row-actions { grid-column: 1 / -1; }
+.ai-delegation-policy-claude h4 { margin: 0; color: #37313e; font-size: 10px; }
+.ai-delegation-policy-claude p { margin: 0; color: #a49eaa; font-size: 8px; line-height: 1.6; }
+.ai-delegation-policy-claude .distributed-work-field select { padding: 6px 7px; font-size: 9px; }
+[data-theme="dark"] .ai-delegation-policy-tabs button { color: #c9c3d1; border-color: #4a4552; background: #2a2730; }
+[data-theme="dark"] .ai-delegation-policy-tabs button.active { color: #c6bfff; border-color: #6a60b8; background: #332e4c; }
+[data-theme="dark"] .ai-delegation-policy-override-toggle, [data-theme="dark"] .ai-delegation-policy-claude h4 { color: #e4dfea; }
+[data-theme="dark"] .ai-delegation-policy-claude { border-color: #3f3a46; }
+
 @media (max-width: 720px) {
   .history-modal.ai-delegation-policy-modal { width: calc(100vw - 20px); max-height: calc(100dvh - 20px); }
 }

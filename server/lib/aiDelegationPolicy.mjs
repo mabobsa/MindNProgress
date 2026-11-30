@@ -96,44 +96,123 @@ export function normalizeAiDelegationPolicy(input) {
 
 const actorView = (actor) => actor?.id ? { id: String(actor.id), name: String(actor.name ?? actor.id) } : null
 
+// 서브 머신 전용 규칙(오버라이드). 머신마다 쓸 수 있는 CLI·모델이 달라, 그 머신에서 새 대화를 만들 때 기본 표 대신 머신 표 전체를 쓴다.
+// 기본 표와 행을 섞지 않는다(한 위임에는 한 표의 한 행만 적용).
+const MACHINE_OVERRIDE_LIMIT = 16
+const MACHINE_ID_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/
+
+/** 머신별 규칙 입력을 검증한다. allowedMachineIds를 주면 그 안의 머신만 받는다(등록된 서브 머신). */
+export function normalizeAiDelegationMachineOverrides(input, { allowedMachineIds = null } = {}) {
+  if (input === undefined || input === null) return Object.freeze({})
+  if (typeof input !== 'object' || Array.isArray(input)) throw invalid('머신별 위임 규칙의 형식이 올바르지 않습니다.')
+  const entries = Object.entries(input)
+  if (entries.length > MACHINE_OVERRIDE_LIMIT) throw invalid(`머신별 위임 규칙은 ${MACHINE_OVERRIDE_LIMIT}개 머신까지 저장할 수 있습니다.`)
+  const overrides = {}
+  for (const [machineId, value] of entries) {
+    if (!MACHINE_ID_PATTERN.test(machineId)) throw invalid(`머신별 위임 규칙의 머신 ID가 올바르지 않습니다: ${machineId}`)
+    if (allowedMachineIds && !allowedMachineIds.has(machineId)) throw invalid(`등록된 서브 머신이 아니어서 전용 규칙을 저장할 수 없습니다: ${machineId}`)
+    try { overrides[machineId] = normalizeAiDelegationPolicy(value) } catch (error) { throw invalid(`${machineId} 머신 전용 규칙: ${error.message}`) }
+  }
+  return Object.freeze(overrides)
+}
+
+// 설정 화면의 동시 수정 감지용 버전. 머신 규칙이 없으면 기존과 같은 기본 표 버전을 쓴다(위임 응답의 aiPolicy.revision과 같다).
+const overrideEntries = (machineOverrides) => Object.entries(machineOverrides ?? {}).sort(([left], [right]) => left.localeCompare(right))
+export function aiDelegationPolicySetRevision(state) {
+  const entries = overrideEntries(state.machineOverrides)
+  if (entries.length === 0) return aiDelegationPolicyRevision(state.policy)
+  return createHash('sha256').update(JSON.stringify({ default: policyContent(state.policy),
+    machines: entries.map(([machineId, entry]) => [machineId, policyContent(entry.policy)]) })).digest('hex').slice(0, 16)
+}
+
 /** 위임 규칙 저장소. 파일이 없으면 기본 규칙을 쓰고, 형식이 깨진 파일은 다른 규칙으로 대신하지 않고 기동을 멈춘다. */
 export async function createAiDelegationPolicyStore({ dataDirectory, replaceFile = replaceFileWithRetry }) {
   const file = path.join(dataDirectory, '_ai-delegation-policy.json')
-  let state = { policy: aiDelegationPolicy, source: 'default', updatedAt: null, updatedBy: null }
+  let state = { policy: aiDelegationPolicy, machineOverrides: Object.freeze({}), source: 'default', updatedAt: null, updatedBy: null }
   try {
     const stored = JSON.parse(await readFile(file, 'utf8'))
     if (stored?.version !== 1) throw new Error('AI 위임 규칙 파일(_ai-delegation-policy.json)의 형식을 확인할 수 없습니다.')
     let policy
-    try { policy = normalizeAiDelegationPolicy(stored) } catch (error) { throw new Error(`AI 위임 규칙 파일(_ai-delegation-policy.json)이 올바르지 않습니다: ${error.message}`) }
-    state = { policy, source: 'saved', updatedAt: typeof stored.updatedAt === 'string' ? stored.updatedAt : null, updatedBy: actorView(stored.updatedBy) }
+    let machineOverrides = {}
+    try {
+      policy = normalizeAiDelegationPolicy(stored)
+      const overrides = normalizeAiDelegationMachineOverrides(stored.machineOverrides)
+      machineOverrides = Object.fromEntries(Object.entries(overrides).map(([machineId, override]) => [machineId, Object.freeze({ policy: override,
+        updatedAt: typeof stored.machineOverrides[machineId]?.updatedAt === 'string' ? stored.machineOverrides[machineId].updatedAt : null,
+        updatedBy: actorView(stored.machineOverrides[machineId]?.updatedBy) })]))
+    } catch (error) { throw new Error(`AI 위임 규칙 파일(_ai-delegation-policy.json)이 올바르지 않습니다: ${error.message}`) }
+    state = { policy, machineOverrides: Object.freeze(machineOverrides), source: 'saved',
+      updatedAt: typeof stored.updatedAt === 'string' ? stored.updatedAt : null, updatedBy: actorView(stored.updatedBy) }
   } catch (error) { if (error.code !== 'ENOENT') throw error }
   let queue = Promise.resolve()
-  const view = () => ({ ...state, revision: aiDelegationPolicyRevision(state.policy) })
-  const set = (input, { baseRevision, actor }) => {
+  const view = () => ({ ...state, revision: aiDelegationPolicySetRevision(state) })
+  const write = async (next) => {
+    await mkdir(dataDirectory, { recursive: true })
+    const temporaryFile = `${file}.${randomBytes(5).toString('hex')}.tmp`
+    const machines = overrideEntries(next.machineOverrides)
+    const content = { version: 1, ...policyContent(next.policy),
+      // 머신 규칙이 없으면 키를 쓰지 않아 기존 파일 형식과 같다.
+      ...(machines.length > 0 ? { machineOverrides: Object.fromEntries(machines.map(([machineId, entry]) => [machineId,
+        { ...policyContent(entry.policy), updatedAt: entry.updatedAt, updatedBy: entry.updatedBy }])) } : {}),
+      updatedAt: next.updatedAt, updatedBy: next.updatedBy }
+    try {
+      await writeFile(temporaryFile, `${JSON.stringify(content, null, 2)}\n`, 'utf8')
+      await replaceFile(temporaryFile, file)
+    } catch (error) { await rm(temporaryFile, { force: true }).catch(() => {}); throw error }
+  }
+  const set = (input, { baseRevision, actor, allowedMachineIds = null }) => {
     const operation = queue.then(async () => {
-      if (baseRevision !== aiDelegationPolicyRevision(state.policy)) {
+      if (baseRevision !== aiDelegationPolicySetRevision(state)) {
         throw Object.assign(policyError(409, 'AI_DELEGATION_POLICY_CONFLICT', '다른 곳에서 위임 규칙이 먼저 바뀌었습니다. 최신 규칙을 다시 불러온 뒤 수정하세요.'), { current: view() })
       }
       const policy = normalizeAiDelegationPolicy(input)
+      // machineOverrides를 보내지 않은 저장(이전 화면)은 기존 머신 규칙을 그대로 둔다. 빈 객체를 보내면 모두 지운다.
+      const overrides = input?.machineOverrides === undefined
+        ? Object.fromEntries(Object.entries(state.machineOverrides).map(([machineId, entry]) => [machineId, entry.policy]))
+        : normalizeAiDelegationMachineOverrides(input.machineOverrides, { allowedMachineIds })
       const updatedAt = new Date().toISOString()
       const updatedBy = actorView(actor)
-      await mkdir(dataDirectory, { recursive: true })
-      const temporaryFile = `${file}.${randomBytes(5).toString('hex')}.tmp`
-      try {
-        await writeFile(temporaryFile, `${JSON.stringify({ version: 1, ...policyContent(policy), updatedAt, updatedBy }, null, 2)}\n`, 'utf8')
-        await replaceFile(temporaryFile, file)
-      } catch (error) { await rm(temporaryFile, { force: true }).catch(() => {}); throw error }
-      state = { policy, source: 'saved', updatedAt, updatedBy }
+      // 내용이 그대로인 머신 규칙은 이전 저장자·시각을 유지한다.
+      const machineOverrides = Object.freeze(Object.fromEntries(Object.entries(overrides).map(([machineId, override]) => {
+        const previous = state.machineOverrides[machineId]
+        return [machineId, previous && JSON.stringify(policyContent(previous.policy)) === JSON.stringify(policyContent(override))
+          ? previous : Object.freeze({ policy: override, updatedAt, updatedBy })]
+      })))
+      const next = { policy, machineOverrides, source: 'saved', updatedAt, updatedBy }
+      await write(next)
+      state = next
       return view()
     })
     queue = operation.catch(() => {})
     return operation
   }
-  return { get: view, set }
+  // 새 대화를 만들 머신의 규칙 표. 머신 규칙이 없으면 기본 표다.
+  const forMachine = (machineId) => {
+    const override = machineId ? state.machineOverrides[machineId] : null
+    return override ? { policy: override.policy, scope: { kind: 'machine', machineId } } : { policy: state.policy, scope: { kind: 'default' } }
+  }
+  // 서브 머신 등록을 지우면 그 머신 규칙도 지운다.
+  const removeMachine = (machineId) => {
+    const operation = queue.then(async () => {
+      if (!state.machineOverrides[machineId]) return view()
+      const machineOverrides = Object.freeze(Object.fromEntries(Object.entries(state.machineOverrides).filter(([id]) => id !== machineId)))
+      const next = { ...state, machineOverrides }
+      await write(next)
+      state = next
+      return view()
+    })
+    queue = operation.catch(() => {})
+    return operation
+  }
+  return { get: view, set, forMachine, removeMachine }
 }
 
 /** 화면에 주는 규칙 표현. 행 ID는 조건에서 다시 만들 수 있어 내보내지 않는다. */
 export const aiDelegationPolicyPublicView = (policy) => policyContent(policy)
+
+/** 화면에 주는 머신별 규칙 표현. */
+export const aiDelegationMachineOverridesPublicView = (machineOverrides) => Object.fromEntries(overrideEntries(machineOverrides)
+  .map(([machineId, entry]) => [machineId, { policy: policyContent(entry.policy), updatedAt: entry.updatedAt, updatedBy: entry.updatedBy }]))
 
 /**
  * 요청 본문의 workType·analysisDepth·aiPolicyOverride를 읽는다.
@@ -232,7 +311,7 @@ export function aiDelegationPolicyAdjustments(requested, selection) {
   })
 }
 
-export function aiDelegationPolicyView({ request, cardLevel, rule: selected, selection, adjustments = [], resumeConversion = null, policy = aiDelegationPolicy }) {
+export function aiDelegationPolicyView({ request, cardLevel, rule: selected, selection, adjustments = [], resumeConversion = null, policy = aiDelegationPolicy, scope = null }) {
   const applied = selection ? {
     agent: selection.agent?.label ?? selection.agent?.id ?? null,
     model: selection.model?.id ?? null,
@@ -250,6 +329,8 @@ export function aiDelegationPolicyView({ request, cardLevel, rule: selected, sel
     cardLevel,
     rule: request.override ? null : selected.id,
     override: Boolean(request.override),
+    // 서브 머신 전용 규칙 표를 썼으면 그 머신을 알린다(없으면 기본 표).
+    ...(scope?.kind === 'machine' ? { policyMachineId: scope.machineId } : {}),
     applied,
     ...(adjustments.length > 0 ? { adjustments } : {}),
     ...(resumeConversion ? { resumeConversion } : {}),

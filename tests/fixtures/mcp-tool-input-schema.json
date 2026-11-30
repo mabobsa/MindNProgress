@@ -903,7 +903,12 @@
         "machineId": {
           "type": "string",
           "pattern": "^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$",
-          "description": "new일 때 풀 lease 없는 일반 작업을 실행할 머신 ID. 생략하면 편집자의 기본 머신을 사용합니다. resume은 기존 대화의 homeMachineId로 고정되며, 등록된 Unity 작업공간 pool 위임은 현재 메인 머신만 지원합니다."
+          "description": "실행할 머신 ID. 생략하면 현재 AI 대화가 서브 머신에서 실행 중일 때 그 머신, 메인 머신이면 편집자의 기본 머신을 사용하고 resume은 기존 대화의 homeMachineId로 고정됩니다. 승인된 원격 풀도 지원합니다. worker 배정이 필수면 workspacePoolId를 함께 지정하세요. machineId만으로 풀 배정을 요구하지는 않습니다."
+        },
+        "workspacePoolId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$",
+          "description": "worker lease가 필수인 경우 최신 get_ai_workspace_pool의 poolId를 지정합니다. new와 resume 모두 적용하며 기존 담당을 재사용해도 풀 배정을 요구합니다. newConversation.workspace는 함께 지정하지 마세요. 서버가 worker를 선택하며 미승인·만료·머신/풀 불일치는 일반 대화 실행으로 우회하지 않고 거부합니다."
         },
         "instruction": {
           "type": "string",
@@ -3233,7 +3238,7 @@
         "machineId": {
           "type": "string",
           "pattern": "^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$",
-          "description": "new일 때 실행할 머신. resume은 기존 대화의 머신으로 고정됩니다."
+          "description": "new일 때 실행할 머신. 생략하면 기존 담당 대화의 머신, 없으면 현재 총괄 대화가 서브 머신에서 실행 중일 때 그 머신, 그 밖에는 편집자의 기본 머신을 사용합니다. resume은 기존 대화의 머신으로 고정됩니다."
         },
         "instruction": {
           "type": "string",

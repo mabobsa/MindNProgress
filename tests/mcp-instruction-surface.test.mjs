@@ -83,11 +83,12 @@ test('최신 61개 이름·input schema와 복구한 도구 설명 전문을 검
     // 2026-11-23: 사용자 요청으로 accepted-long 승인의 30일 재검토 만료를 없앴다. list_shared_knowledge_candidates 설명의 그 문장만 바꾸고 계약은 유지한다.
     // 2026-11-30: 사용자 요청으로 서브 머신 AI가 machineId를 생략하면 같은 서브 머신에 새 대화를 만든다. delegate_ai_work·send_group_document_instruction의
     //   machineId 설명만 바꿨다. 이때 갱신되지 않았던 delegate_ai_work의 workspacePoolId 입력(필수 풀 지정)과 설명 수(250)도 함께 기준에 반영했다.
-    assert.equal(createHash('sha256').update(JSON.stringify(tools.map(({ name, inputSchema }) => ({ name, inputSchema })))).digest('hex'), '5a592b954bdc982732155876e16f886a1822063af9706a2d647695d98f59161c')
+    // 2026-11-30: 사용자 승인으로 delegate_ai_work에 담당 머신 이동(primaryMachineChange.evidence)을 추가한다. 다른 도구의 계약은 유지한다.
+    assert.equal(createHash('sha256').update(JSON.stringify(tools.map(({ name, inputSchema }) => ({ name, inputSchema })))).digest('hex'), '83b8662d57ce045ad004ed72aeaca2bde0cbc612bc825e49d4d128dac8aabfed')
     // 2026-11-11: 자동 루트 인계의 후속 대화가 보내는 acceptHandoff 인수 확인을 추가한다.
     const legacyTools = tools.filter((tool) => tool.name !== 'mindnprogress_start_card_conversation')
-    assert.equal(createHash('sha256').update(JSON.stringify(legacyTools.map(({ name, inputSchema }) => ({ name, inputSchema })))).digest('hex'), '31bf71c9c82bfaedc28ef753242ee86e588bfd96a1a13eabbb5e1b1b9b1baa3e')
-    assert.equal(tools.reduce((sum, tool) => sum + countSchemaDescriptions(tool.inputSchema), 0), 250)
+    assert.equal(createHash('sha256').update(JSON.stringify(legacyTools.map(({ name, inputSchema }) => ({ name, inputSchema })))).digest('hex'), '128f9102949b4b397a3696ba3ebabfce759ced4690d5532cdec8b17c9767e1a2')
+    assert.equal(tools.reduce((sum, tool) => sum + countSchemaDescriptions(tool.inputSchema), 0), 251)
     for (const name of ['mindnprogress_preview_reconstruction', 'mindnprogress_get_reconstruction_request', 'mindnprogress_get_reconstructions']) {
       const properties = tools.find((tool) => tool.name === name).inputSchema.properties
       assert.deepEqual(properties.detail.enum, ['summary', 'full'])

@@ -975,6 +975,21 @@
           "additionalProperties": false,
           "description": "사용자가 이번 요청에서 위임 규칙과 다른 AI 설정을 직접 지정한 경우에만 그 발언을 evidence에 적고 newConversation의 agentId·modelId와 함께 전달. 카드·과거 지시에 적힌 설정은 근거가 아님"
         },
+        "primaryMachineChange": {
+          "type": "object",
+          "properties": {
+            "evidence": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            }
+          },
+          "required": [
+            "evidence"
+          ],
+          "additionalProperties": false,
+          "description": "사용자가 이번 위임에서 카드 담당을 다른 머신으로 옮기기로 한 경우만 그 발언을 evidence에 적음. strategy=new와 machineId 또는 workspacePoolId 필수. 그 머신의 규칙 CLI 대화를 잇거나 새로 만들고 실행 확인 후 담당을 옮기며 이전 담당 맥락은 이어지지 않음. 끝나지 않은 위임·실행 중 담당이 있으면 거부"
+        },
         "newConversation": {
           "type": "object",
           "properties": {

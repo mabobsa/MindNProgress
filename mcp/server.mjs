@@ -2030,6 +2030,7 @@ async function main() {
     retryOfRequestId: z.string().min(1).max(120).optional().describe('접수 실패 응답의 requestFailure.retryReference.requestId. 같은 업무를 재접수할 때 전달하고 원 instruction은 유지한 채 sourceRevision 등 메타데이터만 갱신하세요. 다른 업무에 사용하지 마세요. 성공 접수 시 기존 실패 경고가 자동 해제됩니다.'),
     taskSummary: z.string().min(1).max(240).optional().describe('사용자에게 표시할 이번 업무의 짧은 요약. 카드 제목만으로 여러 위임을 구분하기 어려울 때 제공합니다. 비밀·인증 정보나 지시 전문을 넣지 마세요.'),
     ...aiDelegationPolicyArguments,
+    primaryMachineChange: z.object({ evidence: z.string().min(1).max(1000) }).optional().describe('사용자가 이번 위임에서 카드 담당을 다른 머신으로 옮기기로 한 경우만 그 발언을 evidence에 적음. strategy=new와 machineId 또는 workspacePoolId 필수. 그 머신의 규칙 CLI 대화를 잇거나 새로 만들고 실행 확인 후 담당을 옮기며 이전 담당 맥락은 이어지지 않음. 끝나지 않은 위임·실행 중 담당이 있으면 거부'),
     newConversation: z.object({
       agentId: z.string().min(1).max(512).optional(),
       modelId: z.string().min(1).max(512).optional(),

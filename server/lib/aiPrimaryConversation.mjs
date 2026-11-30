@@ -52,6 +52,33 @@ export async function resolveAiDelegationPrimary(data, rule, readModel, request)
     ...(resolution ? { resolution } : {}) }
 }
 
+// 사용자가 담당 머신 이동을 지정한 위임(2026-11-30 결정). 담당이 다른 머신에 있으면 요청한 머신에 연결된 대화 중
+// 규칙 CLI의 최신 대화를 이어가고, 없으면 그 머신에 새 대화를 만든다. 담당은 실행이 확인된 뒤 호출자가 옮긴다.
+// 담당이 없거나 이미 요청한 머신에 있으면 null을 돌려 기존 담당 선택을 그대로 쓴다.
+export async function resolveAiDelegationMachineChange(data, rule, readModel, { targetMachineId, homeMachineOf, strategy, conversationId }) {
+  const expectedConversationId = primaryAiConversationIdFromData(data)
+  const links = aiConversationLinksFromData(data)
+  if (links.length && !links.some((link) => link.conversationId === expectedConversationId)) {
+    throw delegationPrimaryError('AI_DELEGATION_PRIMARY_REQUIRED', '담당 대화가 없습니다. AI 대화 선택 목록에서 담당을 체크해 주세요.')
+  }
+  const primary = links.find((link) => link.conversationId === expectedConversationId)
+  if (!primary) return null
+  const previousMachineId = homeMachineOf(primary)
+  if (previousMachineId === targetMachineId) return null
+  let reused = null
+  for (const candidate of [...links].reverse()) {
+    if (candidate.conversationId === expectedConversationId || homeMachineOf(candidate) !== targetMachineId) continue
+    const current = await readModel(candidate)
+    if (!current) continue
+    const sameCli = rule.agent?.backend ? current.backend === rule.agent.backend : aiDelegationResumeModelMatches(rule, current.modelId) === true
+    if (sameCli) { reused = { conversationId: candidate.conversationId, currentModelId: current.modelId }; break }
+  }
+  return { expectedConversationId, modelId: rule.modelId, requestedStrategy: strategy, requestedConversationId: conversationId,
+    strategy: reused ? 'resume' : 'new', conversationId: reused?.conversationId ?? null,
+    machineChange: { previousConversationId: expectedConversationId, previousMachineId, targetMachineId,
+      ...(reused ? { reusedConversationId: reused.conversationId, reusedModelId: reused.currentModelId } : {}) } }
+}
+
 export function assertAiDelegationPrimaryUnchanged(data, selection) {
   if (selection && primaryAiConversationIdFromData(data) !== selection.expectedConversationId) {
     throw delegationPrimaryError('AI_DELEGATION_PRIMARY_CHANGED', '위임 준비 중 담당 대화가 변경되었습니다. 최신 담당과 위임 규칙으로 다시 요청해 주세요.')

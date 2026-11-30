@@ -60,7 +60,7 @@ import {
   legacyGroupDelegationCreationAllowed,
   normalizeGroupDocumentReplyTarget,
 } from './lib/groupDocumentInstructions.mjs'
-import { resolveGroupInstructionConversation, resolvePrimaryConversationPolicy, resolveAiDelegationPrimary, assertAiDelegationPrimaryUnchanged } from './lib/aiPrimaryConversation.mjs'
+import { resolveGroupInstructionConversation, resolvePrimaryConversationPolicy, resolveAiDelegationPrimary, resolveAiDelegationMachineChange, assertAiDelegationPrimaryUnchanged } from './lib/aiPrimaryConversation.mjs'
 import { createDoorayResponseIntegration } from './lib/doorayResponseIntegration.mjs'
 import { createDoorayResponsePreferences } from './lib/doorayResponsePreferences.mjs'
 import { AI_EXECUTION_APPROVAL_INSTRUCTION, GROUP_APPROVAL_INSTRUCTION, GROUP_AI_DELEGATION_FOLLOWUP_INSTRUCTION, AI_DELEGATION_FOLLOWUP_INSTRUCTION, AI_DELEGATION_REPORT_INSTRUCTION, AI_DELEGATION_RESULT_INSTRUCTION } from '../src/utils/aiApprovalInstructions.mjs'
@@ -1008,6 +1008,28 @@ function resolveNewConversationMachine(user, { requestedMachineId = '', preferre
     if (choice.machineSource !== 'requester-machine' || !(error instanceof SubMachinePayloadError)) throw error
     throw new SubMachinePayloadError(`현재 AI 대화가 실행 중인 ${machineLabel(choice.machineId)}에 새 대화를 만들 수 없습니다. 분산 작업 설정과 머신 연결을 확인하거나 machineId로 실행할 머신을 지정하세요.`)
   }
+}
+
+// 담당 머신 이동 전 확인: 같은 카드에 끝나지 않은 위임이 있거나 이전 담당이 실행 중이면 옮기지 않는다.
+// 이전 담당의 상태를 확인하지 못하면 두 대화가 동시에 일할 수 있으므로 옮기지 않는다(삭제된 대화는 허용).
+async function primaryMachineChangeBlocker({ mapId, targetCard, machineChange }) {
+  const active = [...aiDelegations.values()].find((item) => item.mapId === mapId && item.targetCardId === targetCard.id && !aiDelegationIsTerminal(item))
+  if (active) return { status: 409, reasonCode: 'AI_DELEGATION_PRIMARY_MACHINE_CHANGE_BLOCKED',
+    message: '이 카드에 아직 끝나지 않은 위임이 있어 담당 머신을 옮기지 않았습니다. 기존 위임을 먼저 마무리하세요.',
+    payload: { delegation: delegationPublicView(active) } }
+  const link = aiConversationLinksFromData(targetCard.data).find((item) => item.conversationId === machineChange.previousConversationId)
+  try {
+    const conversation = await fetchAiConversationRuntime(machineChange.previousConversationId, link)
+    const runtime = normalizeAiConversationRuntime(machineChange.previousConversationId, conversation)
+    if (runtime.state !== 'idle') return { status: 409, reasonCode: 'AI_DELEGATION_PRIMARY_MACHINE_CHANGE_BLOCKED',
+      message: `이전 담당 대화가 ${runtime.state} 상태라 담당 머신을 옮기지 않았습니다. 이전 담당이 멈춘 뒤 다시 요청하세요.`, payload: { runtime } }
+  } catch (error) {
+    throwIfRuntimeStopping(error, runtimeLifecycle.signal)
+    if (error.status === 404) return null
+    return { status: 503, reasonCode: 'AI_DELEGATION_PRIMARY_LOOKUP_UNAVAILABLE',
+      message: '이전 담당 대화의 상태를 확인하지 못해 담당 머신을 옮기지 않았습니다.' }
+  }
+  return null
 }
 
 function machineLabel(machineId) {
@@ -2883,7 +2905,17 @@ function issueDelegatedAttribution({ mapId, cardId, conversationId, selection, s
   return { token, attribution }
 }
 
-function buildDelegatedInstruction({ mapId, cardId, editorId, attributionToken, instruction, workspaceLease, sourceConversation }) {
+// 담당 머신 이동으로 시작한 대화에는 이전 담당을 알린다. 이전 담당의 맥락은 이어지지 않는다.
+function primaryMachineChangeInstruction(machineChange) {
+  if (!machineChange?.previousConversationId) return ''
+  return `# 담당 머신 이동
+
+사용자 결정으로 이 카드의 담당을 ${machineLabel(machineChange.previousMachineId)}의 대화 \`${machineChange.previousConversationId}\`에서 ${machineLabel(machineChange.targetMachineId)}의 이 대화로 옮겼습니다. 이전 담당 대화의 맥락은 이 대화에 이어지지 않습니다. 이전 작업 내용이 필요하면 카드 기록과 mindnprogress_get_ai_conversation_transcript(conversationId=\`${machineChange.previousConversationId}\`)로 확인하세요.
+
+`
+}
+
+function buildDelegatedInstruction({ mapId, cardId, editorId, attributionToken, instruction, workspaceLease, sourceConversation, machineChange = null }) {
   const workspaceInstruction = buildWorkspaceInstruction(workspaceLease)
   const resultInstruction = instruction.includes(AI_DELEGATION_RESULT_INSTRUCTION) ? '' : `${AI_DELEGATION_RESULT_INSTRUCTION}\n\n`
   return prependAiConversationSource(`# MindNProgress 하위 카드 위임 작업 요청
@@ -2907,7 +2939,7 @@ MCP 도구를 사용할 수 없거나 문서 또는 카드를 찾지 못하면 �
 
 ${resultInstruction}${workspaceInstruction ? `${workspaceInstruction}\n` : ''}
 
-# 상위 AI 지시
+${primaryMachineChangeInstruction(machineChange)}# 상위 AI 지시
 
 ${instruction.trim()}`, 'delegation', sourceConversation)
 }
@@ -3935,6 +3967,7 @@ async function dispatchPreparedAiDelegation({
     instruction,
     workspaceLease,
     sourceConversation: await resolveAiConversationSource(parentAttribution.conversationId, parentHomeMachineId, targetHomeMachineId),
+    machineChange: queuedDelegation?.primarySelection?.machineChange ?? null,
   })
   const delegatedConversationTitle = strategy === 'new'
     ? await formatAiCardConversationTitle(map, targetCard)
@@ -12775,6 +12808,17 @@ const server = createServer(runtimeLifecycle.request((request, response) => with
         return sendAiDelegationResponse(response, 400, 'AI_DELEGATION_POLICY_REQUEST_INVALID',
           'aiPolicyOverride로 위임 규칙과 다른 설정을 쓰려면 사용자가 지정한 agentId·modelId를 newConversation에 함께 전달하세요.')
       }
+      // 담당 머신 이동은 사용자가 이번 위임에서 카드 작업을 다른 머신으로 옮기기로 한 경우만 쓴다(2026-11-30 결정).
+      const primaryMachineChangeEvidence = body.primaryMachineChange === undefined ? null
+        : typeof body.primaryMachineChange?.evidence === 'string' ? body.primaryMachineChange.evidence.trim() : ''
+      if (primaryMachineChangeEvidence !== null) {
+        if (!primaryMachineChangeEvidence || primaryMachineChangeEvidence.length > 1_000) return sendAiDelegationResponse(response, 400,
+          'AI_DELEGATION_REQUEST_INVALID', 'primaryMachineChange.evidence에는 담당 머신 이동을 정한 사용자 발언을 1,000자 이내로 적으세요.')
+        if (strategy !== 'new' || !(String(body.machineId ?? '').trim() || workspacePoolId)) return sendAiDelegationResponse(response, 400,
+          'AI_DELEGATION_PRIMARY_MACHINE_CHANGE_INVALID', '담당 머신 이동은 strategy=new와 옮길 실행 머신(machineId 또는 workspacePoolId)을 함께 지정해야 합니다.')
+        if (crossDocument || aiPolicyRequest?.override || !aiPolicyRequest) return sendAiDelegationResponse(response, 400,
+          'AI_DELEGATION_PRIMARY_MACHINE_CHANGE_INVALID', '담당 머신 이동은 같은 문서의 하위 카드 위임에서 workType과 함께 쓰며, aiPolicyOverride와 함께 쓸 수 없습니다.')
+      }
 
       const parentHomeMachineId = conversationHomeMachineId(source.conversationId, source)
       if (strategy === 'resume' && (body.newConversation?.claudeAccountId !== undefined || body.newConversation?.claudeAccountNumber !== undefined)) {
@@ -12840,6 +12884,7 @@ const server = createServer(runtimeLifecycle.request((request, response) => with
         newConversation: body.newConversation,
         contextOverride,
         aiPolicy: aiDelegationPolicySignature(aiPolicyRequest),
+        primaryMachineChange: primaryMachineChangeEvidence,
       })
       const existingDelegation = aiDelegations.get(id)
       const completedReceipt = aiRequestReceipts.get(id)
@@ -13003,8 +13048,12 @@ const server = createServer(runtimeLifecycle.request((request, response) => with
       let targetConversationId = conversationId
       let appliedContextOverride = null
       // 문서 루트만 상위 카드 규칙을 쓰고, 하위에 다시 위임하는 중간 카드는 하위 카드 규칙을 쓴다.
-      // 서브 머신 전용 규칙이 있으면 대상 머신의 표를 쓴다(없으면 기본 표).
-      const aiPolicyTable = aiDelegationPolicies.forMachine(targetHomeMachineId)
+      // 서브 머신 전용 규칙이 있으면 실행할 머신의 표를 쓴다(없으면 기본 표). 담당 선택이 규칙을 먼저 쓰므로,
+      // 담당이 있으면 담당 머신의 표로 판단하고 담당 머신 이동이나 담당이 없는 카드는 요청한 머신의 표를 쓴다.
+      const policyPrimaryLink = aiConversationLinksFromData(targetCard.data)
+        .find((link) => link.conversationId === primaryAiConversationIdFromData(targetCard.data))
+      const aiPolicyTable = aiDelegationPolicies.forMachine(primaryMachineChangeEvidence || !policyPrimaryLink
+        ? targetHomeMachineId : conversationHomeMachineId(policyPrimaryLink.conversationId, policyPrimaryLink))
       const aiPolicySnapshot = aiPolicyTable.policy
       const aiPolicyCardLevel = aiPolicyRequest ? aiDelegationCardLevel(targetCard.id, documentRoot(map)?.id) : null
       const aiPolicyRule = aiPolicyRequest && !aiPolicyRequest.override
@@ -13017,23 +13066,34 @@ const server = createServer(runtimeLifecycle.request((request, response) => with
         mapId, targetCardId: targetCard.id, targetConversationId, excludeId: id,
       }).some((delegation) => delegation.state === 'waiting-child-resume')
       if (aiPolicyRule && !interruptedResume) {
+        const readCandidateModel = async (link) => {
+          assertConversationOwner(user, link.conversationId, link)
+          resolveTargetMachineForUser(user, conversationHomeMachineId(link.conversationId, link))
+          let conversation
+          try { conversation = await fetchAiConversationRuntime(link.conversationId, link) }
+          catch (error) { if (error.status === 404) return null; throw error }
+          const modelId = String(conversation?.extra?.current_model_id ?? '').trim()
+            || aiConversationLinkFromAionUiConversation(conversation)?.model?.id || link.model?.id
+          if (!modelId) throw new Error('후보 대화의 모델을 확인하지 못했습니다.')
+          return { modelId, backend: conversation?.extra?.backend }
+        }
         try {
-          primarySelection = await resolveAiDelegationPrimary(targetCard.data, aiPolicyRule, async (link) => {
-            assertConversationOwner(user, link.conversationId, link)
-            resolveTargetMachineForUser(user, conversationHomeMachineId(link.conversationId, link))
-            let conversation
-            try { conversation = await fetchAiConversationRuntime(link.conversationId, link) }
-            catch (error) { if (error.status === 404) return null; throw error }
-            const modelId = String(conversation?.extra?.current_model_id ?? '').trim()
-              || aiConversationLinkFromAionUiConversation(conversation)?.model?.id || link.model?.id
-            if (!modelId) throw new Error('후보 대화의 모델을 확인하지 못했습니다.')
-            return { modelId, backend: conversation?.extra?.backend }
-          }, { strategy, conversationId })
+          const machineChangeSelection = primaryMachineChangeEvidence
+            ? await resolveAiDelegationMachineChange(targetCard.data, aiPolicyRule, readCandidateModel, {
+              targetMachineId: targetHomeMachineId, homeMachineOf: (link) => conversationHomeMachineId(link.conversationId, link), strategy, conversationId })
+            : null
+          primarySelection = machineChangeSelection
+            ?? await resolveAiDelegationPrimary(targetCard.data, aiPolicyRule, readCandidateModel, { strategy, conversationId })
         } catch (error) {
           throwIfRuntimeStopping(error, runtimeLifecycle.signal)
           return sendAiDelegationResponse(response, error.reasonCode ? error.status : 503,
             error.reasonCode ?? 'AI_DELEGATION_PRIMARY_LOOKUP_UNAVAILABLE',
             error.reasonCode ? error.message : '규칙에 맞는 담당 후보를 확인하지 못했습니다. 후보 없음으로 판단해 새 대화를 만들지 않았습니다.')
+        }
+        if (primarySelection.machineChange) {
+          const blocked = await primaryMachineChangeBlocker({ mapId, targetCard, machineChange: primarySelection.machineChange })
+          if (blocked) return sendAiDelegationResponse(response, blocked.status, blocked.reasonCode, blocked.message, blocked.payload)
+          primarySelection.machineChange.evidence = primaryMachineChangeEvidence
         }
         primaryTargetChanged = strategy !== primarySelection.strategy || targetConversationId !== (primarySelection.conversationId ?? '')
         if (strategy === 'resume' && primarySelection.strategy === 'new') aiPolicyResumeConversion = {
@@ -13141,6 +13201,12 @@ const server = createServer(runtimeLifecycle.request((request, response) => with
         resumeConversion: aiPolicyResumeConversion,
       })
       if (primarySelection) requestContext.aiPolicy.primaryResolution = primarySelection
+      if (primarySelection?.machineChange && requestContext.aiPolicy) {
+        const { previousConversationId, previousMachineId, targetMachineId } = primarySelection.machineChange
+        requestContext.aiPolicy.message = [requestContext.aiPolicy.message,
+          `담당을 ${machineLabel(previousMachineId)}의 ${previousConversationId}에서 ${machineLabel(targetMachineId)}로 옮깁니다. 실행이 확인되면 새 담당으로 저장하며, 이전 담당의 맥락은 이어지지 않습니다.`]
+          .filter(Boolean).join(' ')
+      }
       if (strategy === 'new' && isAiDelegationModelBlocked(selection.model.id)) return sendAiDelegationResponse(
         response, 409, 'AI_DELEGATION_MODEL_BLOCKED',
         `${blockedAiModelLabels()} 모델로 새 위임 대화를 만들지 않습니다. 사용 가능한 다른 모델을 newConversation에 명시하세요.`,
@@ -13203,7 +13269,9 @@ const server = createServer(runtimeLifecycle.request((request, response) => with
         || (resumedDelegation?.workspaceLease && (resumedDelegation.workspaceLease.poolId !== workspacePoolId
           || (resumedDelegation.workspaceLease.ownership && resumedDelegation.workspaceLease.ownership.machineId !== targetHomeMachineId))))) {
         return sendAiDelegationResponse(response, 409, 'AI_WORKSPACE_POOL_SCOPE_MISMATCH',
-          '기존 담당 또는 재개 lease가 요청한 머신·작업공간 풀과 일치하지 않습니다.')
+          primarySelection?.strategy === 'resume' && targetHomeMachineId !== requestedPoolMachineId && !primarySelection.machineChange
+            ? `이 카드의 담당 대화가 ${machineLabel(targetHomeMachineId)}에 있어 요청한 작업공간 풀(${workspacePoolId})의 머신(${machineLabel(requestedPoolMachineId)})과 다릅니다. 사용자가 이 카드의 담당을 ${machineLabel(requestedPoolMachineId)}로 옮기기로 했다면 그 발언을 primaryMachineChange.evidence로 전달해 다시 요청하세요.`
+            : '기존 담당 또는 재개 lease가 요청한 머신·작업공간 풀과 일치하지 않습니다.')
       }
       let workspacePoolResolution
       try {
@@ -13465,6 +13533,7 @@ const server = createServer(runtimeLifecycle.request((request, response) => with
         instruction: crossDocument ? `${DOCUMENT_COORDINATOR_INSTRUCTION}\n\n${instruction}` : instruction,
         workspaceLease,
         sourceConversation: await resolveAiConversationSource(parentAttribution.conversationId, parentHomeMachineId, targetHomeMachineId),
+        machineChange: primarySelection?.machineChange ?? null,
       })
 
       const delegatedConversationTitle = strategy === 'new'

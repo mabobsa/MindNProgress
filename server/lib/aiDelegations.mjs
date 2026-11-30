@@ -351,6 +351,7 @@ export function createAiDelegationRequestSignature({
   newConversation,
   contextOverride = null,
   aiPolicy = null,
+  primaryMachineChange = null,
 }) {
   const normalizedMachineId = String(machineId ?? '').trim()
   const requested = newConversation && typeof newConversation === 'object'
@@ -385,6 +386,8 @@ export function createAiDelegationRequestSignature({
     ...(contextOverride ? { contextOverride: { reasonCode: contextOverride.reasonCode, reason: contextOverride.reason } } : {}),
     // 위임 규칙 값(workType 등)이 없는 이전 요청의 서명도 그대로 둔다.
     ...(aiPolicy ? { aiPolicy } : {}),
+    // 담당 머신 이동이 없는 요청의 서명도 그대로 둔다.
+    ...(primaryMachineChange ? { primaryMachineChange } : {}),
   })).digest('hex')
 }
 

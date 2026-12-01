@@ -32,7 +32,7 @@ function extract(first, last) {
   if (start < 0 || end < 0) throw new Error(`서버 전문 조립 경계를 찾지 못했습니다: ${first}`)
   return serverSource.slice(start, end)
 }
-const instructionBuilders = vm.runInNewContext(`${extract('function buildDelegatedInstruction(', 'function sendGroupDocumentInstructionResponse(')}
+const instructionBuilders = vm.runInNewContext(`${extract('function primaryMachineChangeInstruction(', 'function sendGroupDocumentInstructionResponse(')}
 ${extract('function delegationRecoveryInstruction(', 'function delegationPublicView(')}
 ${extract('function aiDelegationResultSection(', 'function aiDelegationRecoveryKey(')}
 ({ buildDelegatedInstruction, delegationRecoveryInstruction, parentWakeInstruction })`, {
@@ -45,6 +45,7 @@ ${extract('function aiDelegationResultSection(', 'function aiDelegationRecoveryK
   aiDelegationReportResult: () => ({ availability: 'captured', text: '구현과 검증을 완료했습니다.' }),
   aiDelegationSucceeded: () => true,
   isAiDelegationStartupFailure, aiDelegationStartupFailureInstruction,
+  machineLabel: (machineId) => machineId,
   prependAiConversationSource,
   resolveAiConversationSource: async (conversationId) => ({ conversationId, name: '하위 대화', displayLabel: '하위 대화' }),
   delegationTargetMachineId: () => 'machine-fixture',

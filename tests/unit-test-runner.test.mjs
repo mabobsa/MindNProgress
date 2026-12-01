@@ -93,13 +93,16 @@ test('unit runner는 명시적 동시성 override와 자식 종료 코드를 보
   assert.equal(exitCode, 7)
 })
 
-test('전역 창 관찰과 Windows 기동 fixture는 다른 파일과 병렬 실행하지 않고 실패를 보존한다', async (t) => {
+test('격리가 필요한 런타임·저장 시험은 파일마다 순차로 실행하고 실패를 보존한다', async (t) => {
   const names = [
     'runtime-task-host.test.mjs',
+    'storage-remote-outcome-api.test.mjs',
     'beta.test.mjs',
     'runtime-supervisor.test.mjs',
     'alpha.test.mjs',
+    'content-preconditions-api.test.mjs',
     'runtime-entrypoints.test.mjs',
+    'storage-integration-external-api.test.mjs',
     'runtime-force-recovery.test.mjs',
   ]
   const calls = []
@@ -115,14 +118,15 @@ test('전역 창 관찰과 Windows 기동 fixture는 다른 파일과 병렬 실
   })
 
   assert.equal(exitCode, 7)
-  assert.deepEqual(calls.map((args) => args[1]), [String(DEFAULT_UNIT_TEST_CONCURRENCY), '1', '1', '1', '1'])
-  assert.deepEqual(calls.flatMap((args) => args.slice(3).map((file) => path.basename(file))), [
-    'alpha.test.mjs',
-    'beta.test.mjs',
-    'runtime-entrypoints.test.mjs',
-    'runtime-force-recovery.test.mjs',
-    'runtime-supervisor.test.mjs',
-    'runtime-task-host.test.mjs',
+  assert.deepEqual(calls.map((args) => [args[1], ...args.slice(3).map((file) => path.basename(file))]), [
+    [String(DEFAULT_UNIT_TEST_CONCURRENCY), 'alpha.test.mjs', 'beta.test.mjs'],
+    ['1', 'content-preconditions-api.test.mjs'],
+    ['1', 'runtime-entrypoints.test.mjs'],
+    ['1', 'runtime-force-recovery.test.mjs'],
+    ['1', 'runtime-supervisor.test.mjs'],
+    ['1', 'runtime-task-host.test.mjs'],
+    ['1', 'storage-integration-external-api.test.mjs'],
+    ['1', 'storage-remote-outcome-api.test.mjs'],
   ])
 })
 

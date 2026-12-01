@@ -10,6 +10,10 @@ const phasePath = fileURLToPath(new URL('./run-unit-test-phase.mjs', import.meta
 export const UNIT_TEST_CONCURRENCY_ENV = 'MNP_UNIT_TEST_CONCURRENCY'
 export const DEFAULT_UNIT_TEST_CONCURRENCY = 4
 const isolatedTestNames = new Set([
+  // 잠금 대기와 응답 기한을 검증하는 저장 시험을 다른 파일과 겹치지 않게 실행한다.
+  'content-preconditions-api.test.mjs',
+  'storage-integration-external-api.test.mjs',
+  'storage-remote-outcome-api.test.mjs',
   'runtime-entrypoints.test.mjs',
   'runtime-force-recovery.test.mjs',
   'runtime-supervisor.test.mjs',

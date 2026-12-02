@@ -111,11 +111,15 @@ test('fast-forward 뒤 기록 전에 중단돼도 같은 후보를 다시 쌓지
   const f = await fixture(t), lease = await f.acquire()
   await writeFile(path.join(f.worker, 'feature.txt'), 'remote change\n'); await f.checkpoint(lease)
   await commitMain(f, 'other.txt', 'main progressed\n')
+  await git(f.integration, ['config', 'user.name', 'MnP integration'])
+  await git(f.integration, ['config', 'user.email', 'integration@example.invalid'])
   const release = f.remote.release
   f.remote.release = async () => { throw new Error('simulated stop after fast-forward') }
   await assert.rejects(() => f.remote.finalize(lease.leaseId, { childStatus: 'completed' }), /simulated stop/)
   const applied = await git(f.integration, ['rev-parse', 'HEAD'])
   assert.equal(await readFile(path.join(f.integration, 'feature.txt'), 'utf8'), 'remote change\n')
+  assert.equal(await git(f.integration, ['log', '-1', '--format=%an <%ae>%n%cn <%ce>']),
+    'MnP test <mnp@example.invalid>\nMnP integration <integration@example.invalid>')
   f.remote.release = release
   const result = await f.remote.finalize(lease.leaseId, { childStatus: 'completed' })
   assert.equal(result.status, 'completed'); assert.equal(result.integratedCommit, applied)

@@ -242,7 +242,8 @@ export function AiConversationPickerDialog({ mapId, cardId, cardTitle, documentT
                       openMenu(conversation, group.cardId, rect.left + 16, rect.top + 28, event.target as HTMLElement)
                     }}
                   >
-                    {!documentMode && onSetPrimaryConversation && conversation.linkMissing !== true && <label className="ai-conversation-primary-choice">
+                    {/* Aion 보관함으로 옮긴 대화는 담당이 될 수 없어 체크박스를 두지 않는다. */}
+                    {!documentMode && onSetPrimaryConversation && conversation.linkMissing !== true && conversation.archived !== true && <label className="ai-conversation-primary-choice">
                       <input type="checkbox"
                         checked={(group.primaryConversationId === undefined ? group.latestConversationId : group.primaryConversationId) === conversation.conversationId}
                         disabled={primarySaving || Boolean(deleting) || !conversation.accessible}

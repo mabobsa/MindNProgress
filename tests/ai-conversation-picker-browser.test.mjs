@@ -234,6 +234,8 @@ test('대화 선택 목록의 보조 정보는 다크모드·호버·비활성 �
       ['conversation-3', 'conversation-4'], 'Aion 보관함 대화와 없어진 대화 옆에 삭제 버튼을 둔다')
     assert.deepEqual(await evaluate('[...document.querySelectorAll(".ai-conversation-archive-badge")].map(el=>[el.closest("[data-conversation-id]").dataset.conversationId,el.textContent,el.title.includes("보관함으로 옮긴 대화")])'),
       [['conversation-3', '보관함', true]], '보관함으로 옮긴 대화에만 보관함 표시를 한다')
+    assert.deepEqual(await evaluate('[...document.querySelectorAll(".ai-conversation-choice")].filter(el=>!el.querySelector(".ai-conversation-primary-choice")).map(el=>el.dataset.conversationId)'),
+      ['conversation-3', 'conversation-4'], '보관함 대화와 없어진 대화에는 담당 체크박스를 두지 않는다')
     const openMenu = async () => {
       await evaluate('document.querySelectorAll(".ai-conversation-choice")[2].scrollIntoView({block:"center"})')
       await delay(100)

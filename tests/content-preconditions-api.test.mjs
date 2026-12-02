@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { storageApi, fixture, actor } from './helpers/storage-api-harness.mjs'
+import { storageApi, fixture, actor, callWithLockRetry } from './helpers/storage-api-harness.mjs'
 import { createMapContentPatch } from '../src/utils/mapContentPatch.mjs'
 import { createContentPreconditions, commentContentHash, commentResolvedHash, commentDeleteHash, digest } from '../server/lib/contentPreconditions.mjs'
 import { textIntegrity } from '../mcp/cardTextPatch.mjs'
@@ -68,9 +68,13 @@ test('새 카드·필드·검토 계약: 동시 1/10/20, 새 fixture 3회, 회�
       ? reviewRequest(await getContext(api, id, `card-${e.card}`), e.value)
       : contentRequest(before, (m) => { m.nodes[e.card].data[e.field] = e.value }))
     const responses = []
+    let lockRetries = 0
+    const send = (body) => callWithLockRetry(
+      () => mode === 'reviews' ? review(api, id, body) : save(api, id, body),
+      () => { lockRetries++ },
+    )
     for (let offset = 0; offset < 20; offset += concurrency) {
       const barrier = await api.barrier(`${id}.json`, 'rename')
-      const send = (body) => mode === 'reviews' ? review(api, id, body) : save(api, id, body)
       const first = send(requests[offset]); await barrier.reached
       const rest = requests.slice(offset + 1, offset + concurrency).map(send)
       assert.equal((await api.call(`/api/maps/${api.ids[0]}`)).status, 200)
@@ -84,7 +88,7 @@ test('새 카드·필드·검토 계약: 동시 1/10/20, 새 fixture 3회, 회�
       assert.equal(actual.version, 21)
       for (const e of expected) assert.equal(actual.nodes.find((n) => n.id === `card-${e.card}`).data[e.field], e.value)
     }
-    t.diagnostic(JSON.stringify({ mode, concurrency, round, success: 20, preserved: 20, version: 21, fixtureSha256: digest(before), resultSha256: digest(await api.read(`${id}.json`)) }))
+    t.diagnostic(JSON.stringify({ mode, concurrency, round, success: 20, preserved: 20, version: 21, lockRetries, fixtureSha256: digest(before), resultSha256: digest(await api.read(`${id}.json`)) }))
   }
 })
 

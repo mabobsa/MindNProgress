@@ -8,18 +8,19 @@ import { AI_CONVERSATION_SELECTION_INSTRUCTION } from '../mcp/aiConversationSele
 import { AI_USAGE_GUIDE } from '../mcp/aiUsage.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const approvalHint = '지침 차이가 사용자 승인 범위인지 확인하세요. 승인된 경우에만 rollback-cause-record.md의 절차에 따라 승인 근거로 기준선을 재생성하고 APPROVED_REBASELINE을 맞추세요.'
 // 이 테스트의 실패를 기준선 재생성으로 해소하지 않는다. 지침 차이는 되돌림 목록 없이 전체 원문 비교로 그대로 실패한다.
 // 기준선 재생성은 사용자가 승인한 경우에만 실행하고, 그 승인 근거를 --approval-ref·--approved-at 인자로 기록한다.
 // 재생성하면 아래 APPROVED_REBASELINE 상수도 함께 바꿔야 하므로 기준선 교체가 diff에 의도적 변경으로 드러난다.
 // 이전 기준선 증거는 rebaseline 기록의 previousEvidenceRecovery(Git HEAD)에서 복구한다.
 const APPROVED_REBASELINE = Object.freeze({
-  approvedAt: '2026-10-22',
-  approvalRef: '사용자 결정 2026-10-22 4차 1번(AionUi docs/superpowers/mnp-guidance-audit/decisions.md): 지침 감사 위험 복구 1안 승인. R1(M1·M2·M3·L31·L32·L33·L35·L36)과 R2 1안(M7·L19·L20·L25~L29) 구현·검수·커밋, L13 제외. 이 재생성은 R2 지침 문구 변경을 R1 절차로 기준선에 반영한다.',
-  head: 'c5628e62accddcb6f6811cd75caf0de76a0a4cdb',
-  workingTreeDiffSha256: 'a1796933fe67fe221ac6d67e9c6c1cfe9a16b40344715ace167bc05967155dff',
-  capturedTree: 'f05aaf176c37468e9618c4707db7f0b537ec7755',
-  previousBaselineCommit: '7b04f8f10d0e49f676c16f0f4736413fd2858a86',
-  previousWorkingTreeDiffSha256: 'c54b42c6fba892fc870efb06e31faf825df0b81f458dca609f7d89721823dc7e',
+  approvedAt: '2026-12-02',
+  approvalRef: 'MnP 유지보수 루트 대화 c2a7cf24, 2026-12-02 사용자 결정 「1번」: 지침 변경 4건(498eb29·0dacc3f·82bdfe6·b95e2ca)을 새 기준선으로 승인, 행동 평가 생략',
+  head: '8192eca9c72144b9377912e33cc92c689be2cab0',
+  workingTreeDiffSha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+  capturedTree: '65c0c15584f72a50c6ddc227281570eaa0e79418',
+  previousBaselineCommit: 'c5628e62accddcb6f6811cd75caf0de76a0a4cdb',
+  previousWorkingTreeDiffSha256: 'a1796933fe67fe221ac6d67e9c6c1cfe9a16b40344715ace167bc05967155dff',
 })
 // get_document 개선(2026-10-21 승인)의 검증 지침과 그 제한 절(full 필수 조건, 원문 재사용 조건, 원문 대조 조건)은
 // 재생성 기준선에도 남아 있어야 한다. 허용 절만 남기고 뒤쪽 제한 절을 자르지 않도록 원소 전체 문장을 고정한다.
@@ -67,7 +68,7 @@ function assertInitialDeliveryFields(baseline, actual) {
       for (const keys of readMeFirstPaths) {
         const original = keys.reduce((parent, key) => parent?.[key], expected)
         assert.ok(original !== undefined && original !== null, `baseline read-me-first ${keys.join('.')} 누락`)
-        assert.deepEqual(keys.reduce((parent, key) => parent?.[key], response), original, `read-me-first ${keys.join('.')} 전체 원문`)
+        assert.deepEqual(keys.reduce((parent, key) => parent?.[key], response), original, `read-me-first ${keys.join('.')} 전체 원문. ${approvalHint}`)
       }
     }
     for (const keys of deliveryPaths) {
@@ -78,7 +79,7 @@ function assertInitialDeliveryFields(baseline, actual) {
       } else {
         const original = requiredField(expected, keys, `baseline ${session.name}`)
         const current = requiredField(response, keys, `actual ${session.name}`)
-        assert.deepEqual(current, original, `${session.name} ${keys.join('.')} 전체 원문`)
+        assert.deepEqual(current, original, `${session.name} ${keys.join('.')} 전체 원문. ${approvalHint}`)
       }
     }
   }
@@ -92,17 +93,17 @@ function mutateResponse(run, name, keys, change) {
   session.response.text = JSON.stringify(response)
 }
 
-test('실제 초기 guide와 네 전달 필드는 2026-10-22 재생성 기준선 원문을 보존한다', async (t) => {
+test('실제 초기 guide와 네 전달 필드는 2026-12-02 재생성 기준선 원문을 보존한다', async (t) => {
   const temp = await mkdtemp(path.join(root, '.initial-guide-test-'))
   t.after(() => rm(temp, { recursive: true, force: true }))
   const evidence = JSON.parse(await readFile(path.join(root, 'docs/ai-guidance-rollback-2026-10-01/initial-response-evidence.json'), 'utf8'))
   assert.equal(evidence.schemaVersion, 2)
   const rebaseline = evidence.rebaseline
-  assert.equal(rebaseline?.approvedAt, APPROVED_REBASELINE.approvedAt, '승인되지 않은 기준선 재생성')
-  assert.equal(rebaseline?.approvalRef, APPROVED_REBASELINE.approvalRef, '승인되지 않은 기준선 재생성')
-  assert.equal(rebaseline?.head, APPROVED_REBASELINE.head, '승인되지 않은 기준선 재생성')
-  assert.equal(rebaseline?.workingTreeDiffSha256, APPROVED_REBASELINE.workingTreeDiffSha256, '승인되지 않은 기준선 재생성')
-  assert.equal(rebaseline?.capturedTree?.tree, APPROVED_REBASELINE.capturedTree, '승인되지 않은 기준선 재생성')
+  assert.equal(rebaseline?.approvedAt, APPROVED_REBASELINE.approvedAt, approvalHint)
+  assert.equal(rebaseline?.approvalRef, APPROVED_REBASELINE.approvalRef, approvalHint)
+  assert.equal(rebaseline?.head, APPROVED_REBASELINE.head, approvalHint)
+  assert.equal(rebaseline?.workingTreeDiffSha256, APPROVED_REBASELINE.workingTreeDiffSha256, approvalHint)
+  assert.equal(rebaseline?.capturedTree?.tree, APPROVED_REBASELINE.capturedTree, approvalHint)
   assert.equal(rebaseline?.previousBaselineCommit, APPROVED_REBASELINE.previousBaselineCommit)
   assert.equal(rebaseline?.previousRebaseline?.head, APPROVED_REBASELINE.previousBaselineCommit)
   assert.equal(rebaseline?.previousRebaseline?.workingTreeDiffSha256, APPROVED_REBASELINE.previousWorkingTreeDiffSha256)
@@ -118,11 +119,11 @@ test('실제 초기 guide와 네 전달 필드는 2026-10-22 재생성 기준선
     assert.equal(guide.version, JSON.parse(baseline.sessions[index].guide.text).version, `${session.name} guide version`)
     assert.deepEqual(guide.aiUsage, AI_USAGE_GUIDE)
     assert.equal(guide.operationRules.filter((rule) => rule === AI_CONVERSATION_SELECTION_INSTRUCTION).length, 1, `${session.name} 대화 선택 안내 한 건`)
-    assert.equal(session.guide.text, baseline.sessions[index].guide.text, `${session.name} 기존 guide 전체 보존`)
+    assert.equal(session.guide.text, baseline.sessions[index].guide.text, `${session.name} 기존 guide 전체 보존. ${approvalHint}`)
     for (const phrase of requiredGuidancePhrases) {
       assert.ok(session.guide.text.includes(phrase), `${session.name} get_document 검증 지침 문구가 실제 guide에 있음`)
     }
-    assert.equal(session.groupGuide?.text, baseline.sessions[index].groupGuide?.text, `${session.name} group guide`)
+    assert.equal(session.groupGuide?.text, baseline.sessions[index].groupGuide?.text, `${session.name} group guide. ${approvalHint}`)
     assert.equal(session.guide.sha256, digest(session.guide.text))
     assert.ok(guide.operationRules.length > 10)
     assert.ok(guide.dataModel)

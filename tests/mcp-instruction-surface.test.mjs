@@ -15,6 +15,7 @@ const budget = JSON.parse(await readFile(path.join(root, 'tests/fixtures/ai-inst
 const baseline = JSON.parse(await readFile(path.join(root, 'docs/ai-guidance-rollback-2026-10-01/baseline-guide-sources.json'), 'utf8')).sources['mcp/server.mjs']
 const baselineDescriptions = new Map([...baseline.matchAll(/^\s*registerTool\(server, '([^']+)', ('(?:\\.|[^'])*'|`[^`]*`), /gm)]
   .map((match) => [match[1], match[2]]))
+const approvalHint = '지침 차이가 사용자 승인 범위인지 확인하세요. 승인된 경우에만 rollback-cause-record.md의 기준선 재생성 절차와 scripts/measure-ai-instructions.mjs --write를 적용하세요.'
 const safetyTools = new Set(['mindnprogress_restore_history', 'mindnprogress_update_document_info', 'mindnprogress_recover_ai_delegation'])
 // 코드로 필드를 꺼내는 AI가 생략된 경로를 조용히 빈 값으로 읽지 않도록, 덧붙인 안내는 생략될 수 있는 필드와 회수 경로를 이름으로 밝힌다.
 const responseBudgetAppendices = new Map([
@@ -33,12 +34,19 @@ const responseBudgetAppendices = new Map([
   ['mindnprogress_delegate_ai_work', /^ 새 대화의 CLI·모델·사고 강도는 서버 위임 규칙이.*하위 카드도 담당 대화를 우선합니다\..*일치 모델의 최신 연결 대화를 선택하고, 없을 때만 새 대화를 생성합니다\..*aiPolicy.primaryResolution.*중단된 동일 위임의 복구.*instruction은 새 대화도 이해하도록 쓰세요\.$/],
   ['mindnprogress_send_group_document_instruction', /^ 기본 수신자는 AI 대화 선택에서 체크한 담당 대화\(primaryConversationId\)입니다\..*규칙 모델과 일치하는 최신 대화를 담당으로 바꾸어 이어갑니다\..*일치하는 대화가 없으면 규칙에 맞는 새 대화를 생성해 담당으로 지정합니다\..*aiPolicy.primaryResolution.*targetConversationRole=auxiliary.*사용합니다\.$/],
 ])
-// send_group_document_instruction(실제 서버 동작에 맞춘 정정)과 get_document(2026-10-21 승인 view 인자)는 재생성 기준선과
-// 설명이 같아졌으므로 다른 도구와 같이 기준선 전문 비교 대상이다. 아래 의미 검사는 재생성 이후를 대비한 보조 안전망이다.
 function countSchemaDescriptions(value) {
   if (!value || typeof value !== 'object') return 0
   return (typeof value.description === 'string' ? 1 : 0)
     + Object.values(value).reduce((sum, child) => sum + countSchemaDescriptions(child), 0)
+}
+
+// 기준선 재생성으로 안내까지 기준선에 포함된 경우에도 전문과 안내 문구를 모두 검증한다.
+function assertAppendedGuidance(description, original, appendix, label) {
+  const baselineText = original.slice(1, -1)
+  assert.ok(description.startsWith(baselineText), `${label} 기준선 전문이 달라졌습니다. ${approvalHint}`)
+  const appended = description.slice(baselineText.length)
+  if (appended) return assert.match(appended, appendix, `${label} 기준선 뒤에 덧붙인 안내`)
+  assert.match(baselineText, new RegExp(appendix.source.replace(/^\^/, ''), appendix.flags), `${label} 기준선에 포함된 덧붙인 안내`)
 }
 
 test('최신 61개 이름·input schema와 복구한 도구 설명 전문을 검증한다', async () => {
@@ -53,7 +61,7 @@ test('최신 61개 이름·input schema와 복구한 도구 설명 전문을 검
     await client.connect(transport)
     const registeredInstructions = client.getInstructions()
     const tools = [...(await client.listTools()).tools].sort((a, b) => a.name.localeCompare(b.name))
-    assert.deepEqual(tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })), fixture)
+    assert.deepEqual(tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })), fixture, approvalHint)
     assert.equal(tools.length, 61)
     // 새 위임·그룹 지시 idempotencyKey에서 콜론을 뺐다(서브 머신 Runner가 실행 ID 경로의 콜론을 거부함).
     // 2026-11-09: tools/list에서 $schema와 정수 표현 한도(MAX_SAFE_INTEGER)만 뺀다(mcp/toolListSurface.mjs). 입력 검증은 그대로다.
@@ -126,8 +134,8 @@ test('최신 61개 이름·input schema와 복구한 도구 설명 전문을 검
     assert.equal(eolRecovery.additionalProperties, false)
     assert.equal(eolRecovery.properties.files.items.additionalProperties, false)
     assert.match(eolRecovery.description, /사용자가 승인한.*원본 백업.*내용 차이.*거부/s)
-    // 2026-10-22 작업 트리 기준 재생성 기준선(capture-guidance-evidence.mjs --rebaseline-working-tree)의 registerTool 직접 등록 수
-    assert.equal(baselineDescriptions.size, 58)
+    // 4차 재생성 기준선의 registerTool 직접 등록 수에는 start_card_conversation이 포함된다.
+    assert.equal(baselineDescriptions.size, 59, approvalHint)
     for (const tool of tools) {
       if (safetyTools.has(tool.name) || tool.name ==='mindnprogress_search_content' || tool.name === 'mindnprogress_patch_card_text'
         || ['mindnprogress_get_shared_knowledge_review_context', 'mindnprogress_apply_shared_knowledge_review'].includes(tool.name)) continue
@@ -136,16 +144,14 @@ test('최신 61개 이름·input schema와 복구한 도구 설명 전문을 검
       const currentDescription = storageWriteTools.has(tool.name) ? tool.description.split(' 응답 유실은 unknown이며 같은 requestId로')[0] : tool.description
       // 그룹 문맥 요약 기본값(2026-10-29)은 기준선 설명을 그대로 두고 summary·full 안내만 뒤에 덧붙였다.
       if (tool.name === 'mindnprogress_get_group_context') {
-        assert.ok(currentDescription.startsWith(original.slice(1, -1)), `${tool.name}의 기준선 설명 문장을 그대로 유지한다.`)
-        assert.match(currentDescription.slice(original.length - 2), /^ 기본 detailLevel=summary는 project·guide 전문.*회수 경로를 detail.*판단하기 전에는 그 경로로 해당 원문을 읽으세요.*full.*도구 출력 한도/s)
+        assertAppendedGuidance(currentDescription, original, /^ 기본 detailLevel=summary는 project·guide 전문.*회수 경로를 detail.*판단하기 전에는 그 경로로 해당 원문을 읽으세요.*full.*도구 출력 한도/s, tool.name)
         // 코드로 필드를 꺼내는 AI가 summary에 없는 경로를 조용히 빈 값으로 읽지 않도록 생략 필드를 이름으로 밝힌다.
         assert.match(currentDescription, /root\.data에는 description·sharedKnowledge가 없고 길이·SHA-256만 root\.textIntegrity에 있으며, documentInstructions에는 지시·응답 원문이 없습니다/)
         continue
       }
       // 응답 크기 예산(2026-10-29)도 기준선 설명을 그대로 두고 생략·회수 안내만 뒤에 덧붙였다.
       if (responseBudgetAppendices.has(tool.name)) {
-        assert.ok(currentDescription.startsWith(original.slice(1, -1)), `${tool.name}의 기준선 설명 문장을 그대로 유지한다.`)
-        assert.match(currentDescription.slice(original.length - 2), responseBudgetAppendices.get(tool.name))
+        assertAppendedGuidance(currentDescription, original, responseBudgetAppendices.get(tool.name), tool.name)
         continue
       }
       // 과거 기준선은 보존하고 사용자가 변경한 화면 명칭만 현재 이름으로 대조한다.
@@ -155,7 +161,7 @@ test('최신 61개 이름·input schema와 복구한 도구 설명 전문을 검
         : tool.name === 'mindnprogress_list_shared_knowledge_candidates'
           ? original.slice(1, -1).replace('accepted-long 승인도 30일이 지나면 다시 후보로 포함합니다.', '검토를 마친 카드는 본문이 바뀔 때만 다시 후보로 포함합니다.')
           : original.slice(1, -1)
-      assert.equal(currentDescription, expectedDescription, `${tool.name}의 기준선 상세 설명이 달라졌습니다.`)
+      assert.equal(currentDescription, expectedDescription, `${tool.name}의 기준선 상세 설명이 달라졌습니다. ${approvalHint}`)
     }
 
     const descriptions = new Map(tools.map(({ name, description }) => [name, description]))
@@ -169,8 +175,7 @@ test('최신 61개 이름·input schema와 복구한 도구 설명 전문을 검
     assert.match(getDocument, /view를 생략하면 기존과 같은 full.*compact.*outline.*cardIds.*omitted.*version.*같은 view·cardIds로 받은 응답의 documentEtag를 ifNoneMatch.*knownVersion은 version 일치 여부만.*본문을 생략하지 않습니다.*재구성.*restore_history.*전수 감사.*지식선 전역 점검에는 full/s)
     assert.match(getDocumentSchema.properties.ifNoneMatch.description, /같은 view·cardIds로 받은.*다른 view·cardIds 응답의 documentEtag는 일치하지 않음/s)
     assert.match(getDocumentSchema.properties.knownVersion.description, /본문은 생략하지 않음.*full 응답에는 freshness가 없으므로/s)
-    // outline 응답 예산(2026-10-29)은 기준선 설명 전문 뒤에 안내만 덧붙였다.
-    assert.match(getDocument.slice(baselineDescriptions.get('mindnprogress_get_document').length - 2), responseBudgetAppendices.get('mindnprogress_get_document'), 'get_document 기준선 설명 뒤에 outline 예산 안내만 덧붙인다')
+    assertAppendedGuidance(getDocument, baselineDescriptions.get('mindnprogress_get_document'), responseBudgetAppendices.get('mindnprogress_get_document'), 'get_document outline 예산 안내')
     const groupInstructionBaseline = baselineDescriptions.get('mindnprogress_send_group_document_instruction').slice(1, -1)
     assert.ok(descriptions.get('mindnprogress_send_group_document_instruction').startsWith(groupInstructionBaseline), 'send_group_document_instruction 기준선 설명 전문 뒤에 위임 규칙 안내만 덧붙인다')
     for (const name of ['mindnprogress_delegate_ai_work', 'mindnprogress_send_group_document_instruction']) {
@@ -208,14 +213,14 @@ test('최신 61개 이름·input schema와 복구한 도구 설명 전문을 검
     assert.match(listSchema.includeFullResult.description, /resultFull.*수신 확인에는 resultFullHash가 아니라 resultHash/s)
     assert.match(descriptions.get('mindnprogress_refresh_ai_delegation'), /dispatch-delivered.*reportStatus=received인 위임은 다시 확인하지 않아도.*state는 completed가 되며 이는 보고 수신 기록일 뿐/s)
     assert.match(MNP_MCP_SERVER_INSTRUCTIONS, /read_me_first.*get_context.*guide.*nextStep/s)
-    assert.equal(MNP_MCP_SERVER_INSTRUCTIONS.length, budget.sourceConstantChars)
-    assert.equal(createHash('sha256').update(MNP_MCP_SERVER_INSTRUCTIONS).digest('hex'), budget.sourceConstantSha256)
+    assert.equal(MNP_MCP_SERVER_INSTRUCTIONS.length, budget.sourceConstantChars, approvalHint)
+    assert.equal(createHash('sha256').update(MNP_MCP_SERVER_INSTRUCTIONS).digest('hex'), budget.sourceConstantSha256, approvalHint)
     assert.ok(registeredInstructions.startsWith(MNP_MCP_SERVER_INSTRUCTIONS))
     assert.match(registeredInstructions, /Dooray 승인 새 대화.*get_dooray_response_approval.*승인 범위/s)
     assert.ok(registeredInstructions.length > MNP_MCP_SERVER_INSTRUCTIONS.length)
-    assert.equal(registeredInstructions.length, budget.serverInstructionsChars)
-    assert.equal(createHash('sha256').update(registeredInstructions).digest('hex'), budget.serverInstructionsSha256)
-    assert.equal(tools.reduce((sum, tool) => sum + tool.description.length, 0), budget.toolDescriptionChars)
+    assert.equal(registeredInstructions.length, budget.serverInstructionsChars, approvalHint)
+    assert.equal(createHash('sha256').update(registeredInstructions).digest('hex'), budget.serverInstructionsSha256, approvalHint)
+    assert.equal(tools.reduce((sum, tool) => sum + tool.description.length, 0), budget.toolDescriptionChars, approvalHint)
     assert.equal(tools.reduce((sum, tool) => sum + tool.name.length, 0), budget.toolNameChars)
     assert.equal(tools.reduce((sum, tool) => sum + JSON.stringify(tool.inputSchema).length, 0), budget.inputSchemaJsonChars)
     assert.equal(budget.hostMetadata.measured, false)

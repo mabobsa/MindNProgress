@@ -20,13 +20,14 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const budget = JSON.parse(await readFile(path.join(root, 'tests/fixtures/ai-instruction-budget.json'), 'utf8'))
 const digest = (text) => createHash('sha256').update(text).digest('hex')
 const count = (text, part) => text.split(part).length - 1
+const approvalHint = '전달 지침의 차이가 사용자 승인 범위인지 확인하세요. 승인된 경우에만 node scripts/measure-ai-instructions.mjs --write로 측정값을 갱신하세요.'
 
 test('17개 실제 전달 전문은 복구한 조립 경로의 전문·해시와 일치한다', async () => {
   const snapshots = await buildAiInstructionSnapshots()
-  assert.equal(snapshots.length, 17)
-  assert.deepEqual(snapshots.map(({ name, text }) => ({ name, chars: text.length, sha256: digest(text) })), budget.snapshots)
-  assert.equal(snapshots.reduce((sum, item) => sum + item.text.length, 0), budget.dynamicTotalChars)
-  assert.equal(Math.max(...snapshots.map((item) => item.text.length)), budget.maxDynamicChars)
+  assert.equal(snapshots.length, 17, approvalHint)
+  assert.deepEqual(snapshots.map(({ name, text }) => ({ name, chars: text.length, sha256: digest(text) })), budget.snapshots, approvalHint)
+  assert.equal(snapshots.reduce((sum, item) => sum + item.text.length, 0), budget.dynamicTotalChars, approvalHint)
+  assert.equal(Math.max(...snapshots.map((item) => item.text.length)), budget.maxDynamicChars, approvalHint)
 
   const byName = Object.fromEntries(snapshots.map(({ name, text }) => [name, text]))
   assert.equal(byName.unselected, '')

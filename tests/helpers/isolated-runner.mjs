@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
-import { devNull, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { emptyGlobalGitConfig } from './isolated-git-config.mjs'
 
 // 연결·인증·Node preload·Git 설정을 개발 세션에서 시험 프로세스로 전달하지 않는다.
-export function isolatedProcessEnvironment(source = process.env) {
+export function isolatedProcessEnvironment(globalGitConfig, source = process.env) {
   const allowed = ['PATH', 'Path', 'SystemRoot', 'WINDIR', 'PATHEXT', 'LANG', 'LC_ALL']
   return { ...Object.fromEntries(allowed.filter(key => source[key] !== undefined).map(key => [key, source[key]])),
-    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull, GIT_TERMINAL_PROMPT: '0' }
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: globalGitConfig, GIT_TERMINAL_PROMPT: '0' }
 }
 
 function loopbackUrl(value) {
@@ -40,7 +41,7 @@ export async function isolatedBundledRunner(t, { entry, apiUrl, coreUrl, workspa
   await mkdir(temporary); await mkdir(descriptorDirectory)
   const descriptorFile = path.join(descriptorDirectory, 'mcp-relay.json')
   const expected = {
-    ...isolatedProcessEnvironment(), TMPDIR: temporary, TMP: temporary, TEMP: temporary,
+    ...isolatedProcessEnvironment(await emptyGlobalGitConfig(root)), TMPDIR: temporary, TMP: temporary, TEMP: temporary,
     MNP_RUNNER_API_URL: apiBase, MNP_RUNNER_AIONUI_URL: coreBase,
     MNP_RUNNER_MACHINE_ID: machineId, MNP_RUNNER_TOKEN: token,
     MNP_RUNNER_HEARTBEAT_MS: '5000', MNP_RUNNER_MCP_RELAY_FILE: descriptorFile,

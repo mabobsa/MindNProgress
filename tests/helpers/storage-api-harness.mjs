@@ -4,7 +4,9 @@ import { createServer } from 'node:http'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { isolatedProcessEnvironment } from './isolated-runner.mjs'
+import { emptyGlobalGitConfig } from './isolated-git-config.mjs'
 
 export const actor = { id: 'fixture', name: '격리 검증', role: 'editor' }
 export const knowledge = '검증용 공유 지식입니다. '.repeat(400)
@@ -14,6 +16,20 @@ export const fixture = (id) => ({ id, title: `격리 검증 ${id}`, version: 1, 
     data: { label: `검증 카드 ${i}`, description: '격리 환경의 시험 본문입니다. '.repeat(100), sharedKnowledge: knowledge,
       kind: i ? 'branch' : 'root', status: 'planned', progress: 0, isWork: false } })),
   edges: Array.from({ length: 19 }, (_, i) => ({ id: `edge-${i}`, source: 'card-0', target: `card-${i + 1}`, data: { relation: 'hierarchy' } })) })
+
+// 성공한 쓰기의 보존을 확인하는 시험에서만 적용 전 잠금 거부를 재시도한다.
+export async function callWithLockRetry(call, onRetry) {
+  for (let attempt = 0; ; attempt++) {
+    const result = await call()
+    if (result.status !== 503 || result.body.code !== 'LOCK_WAIT_TIMEOUT') return result
+    assert.equal(result.body.outcome, 'not-applied')
+    assert.equal(result.body.retryable, true)
+    if (attempt === 5) return result
+    assert.ok(Number.isFinite(result.body.retryAfterMs) && result.body.retryAfterMs > 0, '양수 retryAfterMs가 필요합니다.')
+    onRetry()
+    await delay(result.body.retryAfterMs)
+  }
+}
 
 export async function storageApi(t, { documents = 96, seed = async () => {}, mockAion, env = {}, readyTimeoutMs = 15000 } = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), 'mnp-storage-02-'))
@@ -42,7 +58,7 @@ export async function storageApi(t, { documents = 96, seed = async () => {}, moc
   let output = ''
   const spawnOptions = {
     cwd: process.env.MNP_STORAGE_TEST_SOURCE_ROOT || path.resolve(import.meta.dirname, '../..'), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-    env: { ...isolatedProcessEnvironment(), MNP_DATA_DIR: data, MNP_TOKEN_FILE: path.join(data, '_integration-token'),
+    env: { ...isolatedProcessEnvironment(await emptyGlobalGitConfig(directory)), MNP_DATA_DIR: data, MNP_TOKEN_FILE: path.join(data, '_integration-token'),
       TMPDIR: directory, TMP: directory, TEMP: directory,
       MNP_API_HOST: '127.0.0.1', MNP_API_PORT: String(port), MNP_WEB_PORT: String(port), MNP_API_URL: base, MNP_PUBLIC_URL: base,
       MNP_MACHINE_ID: 'isolated-storage', MNP_MCP_USAGE_DISABLED: '1', MNP_COMPLETED_AI_CLEANUP_DISABLED: '1',

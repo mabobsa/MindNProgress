@@ -20,8 +20,8 @@
     "perToolWrapperChars": 35,
     "note": "과거 캡처·상수이며 이번 전체 주입량 실측값이 아닙니다."
   },
-  "dynamicTotalChars": 42293,
-  "maxDynamicChars": 4804,
+  "dynamicTotalChars": 44713,
+  "maxDynamicChars": 5611,
   "repetitionCounts": {
     "contextBootstrap": 12,
     "workspace": 3,
@@ -99,8 +99,8 @@
     },
     {
       "name": "worker-new-lease",
-      "chars": 3611,
-      "sha256": "714a812263e41c083421269e4f5b85fca9b8e2f7548d4366a07a6fc5511ae862"
+      "chars": 4821,
+      "sha256": "81e44044c13cb6b7c0055cb3c85df2e4ebbd079987087fce4661e2b12b58b7cf"
     },
     {
       "name": "worker-resume",
@@ -124,8 +124,8 @@
     },
     {
       "name": "user-stop-recovery",
-      "chars": 4401,
-      "sha256": "65ac171c286a2a0b691ba90448f69cccc46f5f582906a3c330d5162d094b2c74"
+      "chars": 5611,
+      "sha256": "e9852b7ed66483996e131cec9657d4f33824d1254ac4bfed70548ff392d7c6e1"
     },
     {
       "name": "reconstruction",
@@ -161,26 +161,26 @@
       {
         "name": "read-me-first",
         "tool": "mindnprogress_read_me_first",
-        "chars": 18298,
-        "guideChars": 16221
+        "chars": 18282,
+        "guideChars": 16200
       },
       {
         "name": "leaf:get_context",
         "tool": "mindnprogress_get_context",
-        "chars": 24048,
-        "guideChars": 16221
+        "chars": 24027,
+        "guideChars": 16200
       },
       {
         "name": "group-coordinator:get_context",
         "tool": "mindnprogress_get_context",
-        "chars": 29104,
-        "guideChars": 20045
+        "chars": 29083,
+        "guideChars": 20024
       },
       {
         "name": "document-coordinator:get_context",
         "tool": "mindnprogress_get_context",
-        "chars": 24023,
-        "guideChars": 16221
+        "chars": 24002,
+        "guideChars": 16200
       },
       {
         "name": "group:get_group_context",

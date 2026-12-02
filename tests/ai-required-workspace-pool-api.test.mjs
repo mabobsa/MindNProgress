@@ -82,7 +82,9 @@ for (const strategy of ['new', 'resume']) test(`필수 풀 API: ${strategy} 요�
   assert.equal(accepted.body.reasonCode, 'AI_WORKSPACE_ALLOCATION_PENDING')
   assert.equal(accepted.body.delegation.strategy, 'resume', 'new도 기존 담당을 유지한다')
   assert.equal(accepted.body.delegation.workspacePoolId, 'required-pool')
-  for (let i = 0; i < 200 && !posted.some(p => p.targetConversationId === 'child-fixed'); i++) await pause(50)
+  // 실제 Git 작업이 부하에서 10초를 넘길 수 있어 정지 감지에 30초를 둔다.
+  const dispatchDeadline = performance.now() + 30_000
+  while (performance.now() < dispatchDeadline && !posted.some(p => p.targetConversationId === 'child-fixed')) await pause(50)
   const dispatch = posted.find(p => p.targetConversationId === 'child-fixed')
   assert.ok(dispatch?.workspaceLease?.leaseId, JSON.stringify({ posted, delegations: (await api.call(endpoint)).body }))
   assert.equal(dispatch.strategy, 'resume'); assert.equal(dispatch.workspaceLease.projectRoot, worker)

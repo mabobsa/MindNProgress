@@ -6,12 +6,26 @@ import { WorkspacePoolManager } from '../../server/lib/workspacePool.mjs'
 import { RemoteWorkspacePool, remoteWorkspaceFacade } from '../../server/lib/remoteWorkspacePool.mjs'
 import { createWorkspaceAgent } from '../../runner/lib/workspaceAgent.mjs'
 import { git, saveJson } from '../../server/lib/remoteWorkspaceProtocol.mjs'
+import { emptyGlobalGitConfig } from './isolated-git-config.mjs'
 
 export const message = { summary: '원격 Fork 기능 검증', background: '원격 작업 결과를 안전하게 전달해야 합니다.', cause: '머신 간 작업공간이 분리되어 있습니다.', changes: '의도한 기능 파일만 체크포인트로 전달했습니다.' }
 
+const globalGitConfigByTest = new WeakMap()
+
 export async function fixture(t, { remoteCommitPrefix, remoteWorkers = 1 } = {}) {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'mnp-remote-test-')))
+  // 파일별 시험 프로세스에서 사용자 설정만 격리하고 시스템의 CRLF 설정은 유지한다.
+  // 같은 시험의 모든 fixture는 첫 루트의 빈 설정을 공유해 종료 시 원래 값을 한 번 복원한다.
+  if (!globalGitConfigByTest.has(t)) {
+    const previous = process.env.GIT_CONFIG_GLOBAL
+    t.after(() => {
+      if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL
+      else process.env.GIT_CONFIG_GLOBAL = previous
+    })
+    globalGitConfigByTest.set(t, emptyGlobalGitConfig(root).then(file => { process.env.GIT_CONFIG_GLOBAL = file }))
+  }
   t.after(() => rm(root, { recursive: true, force: true }))
+  await globalGitConfigByTest.get(t)
   const integration = path.join(root, 'integration'), localRoot = path.join(root, 'local-worker'), worker = path.join(root, 'remote-worker')
   // 추가 원격 worker는 fork2부터 같은 기준선으로 만든다.
   const extraWorkers = Array.from({ length: remoteWorkers - 1 }, (_, index) => path.join(root, `remote-worker-${index + 2}`))

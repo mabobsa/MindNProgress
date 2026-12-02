@@ -3,7 +3,8 @@ import test from 'node:test'
 import { createHash } from 'node:crypto'
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { storageApi, fixture, knowledge, actor } from './helpers/storage-api-harness.mjs'
+import { setTimeout as delay } from 'node:timers/promises'
+import { storageApi, fixture, knowledge, actor, callWithLockRetry } from './helpers/storage-api-harness.mjs'
 
 test('댓글·검토 1/10/20 동시 요청의 성공 효과와 권위 파일·새 조회가 일치한다', { timeout: 300_000 }, async (t) => {
   const api = await storageApi(t, { readyTimeoutMs: 60000, seed: async ({ data, ids }) => {
@@ -14,34 +15,24 @@ test('댓글·검토 1/10/20 동시 요청의 성공 효과와 권위 파일·�
       text: '검증 댓글입니다. '.repeat(100), createdAt: `2026-10-26T00:00:${String(i % 60).padStart(2, '0')}.000Z`, author: actor }))
     await writeFile(path.join(data, '_comments', `${ids[0]}.json`), JSON.stringify(comments))
   } })
-  // 이 검증은 처리량이 아니라 성공한 쓰기의 보존을 확인한다. 적용 전 잠금 거부만 계약에 따라 재시도한다.
-  let lockRetries = 0
-  async function callWithLockRetry(...args) {
-    for (let attempt = 0; ; attempt++) {
-      const result = await api.call(...args)
-      if (result.status !== 503 || result.body.code !== 'LOCK_WAIT_TIMEOUT' || attempt === 5) return result
-      assert.equal(result.body.outcome, 'not-applied')
-      assert.equal(result.body.retryable, true)
-      lockRetries++
-      await new Promise((resolve) => setTimeout(resolve, result.body.retryAfterMs))
-    }
-  }
   let fixtureIndex = 10
   for (const concurrency of [1, 10, 20]) for (let round = 0; round < 3; round++) {
     const id = api.ids[fixtureIndex++]
     const comments = []
     const accepted = []
     const rejected = []
+    let lockRetries = 0
+    const send = (...args) => callWithLockRetry(() => api.call(...args), () => { lockRetries++ })
     for (let start = 0; start < 20; start += concurrency) {
       const wave = Array.from({ length: concurrency }, (_, n) => start + n)
       const before = (await api.call(`/api/maps/${id}`)).body.map
       const results = await Promise.all(wave.map(async (i) => {
         const text = `댓글 보존 ${concurrency}/${round}/${i}`
-        const comment = await callWithLockRetry(`/api/maps/${id}/comments`, 'POST', { nodeId: `card-${i}`, text })
+        const comment = await send(`/api/maps/${id}/comments`, 'POST', { nodeId: `card-${i}`, text })
         assert.equal(comment.status, 201, JSON.stringify(comment) + api.output())
         comments.push(comment.body.comment)
         const replacement = `검토 보존 ${concurrency}/${round}/${i}`
-        const review = await callWithLockRetry(`/api/maps/${id}/shared-knowledge/reviews`, 'POST', { baseVersion: before.version,
+        const review = await send(`/api/maps/${id}/shared-knowledge/reviews`, 'POST', { baseVersion: before.version,
           patches: [{ cardId: `card-${i}`, expectedSha256: createHash('sha256').update(knowledge).digest('hex'), reviewResult: 'cleaned', replacement }] })
         assert.ok([200, 409].includes(review.status), JSON.stringify(review) + api.output())
         if (review.status === 200) accepted.push({ i, replacement })
@@ -62,9 +53,47 @@ test('댓글·검토 1/10/20 동시 요청의 성공 효과와 권위 파일·�
       for (const { i, replacement } of accepted) assert.equal(map.nodes.find((n) => n.id === `card-${i}`).data.sharedKnowledge, replacement)
       for (const i of rejected) assert.equal(map.nodes.find((n) => n.id === `card-${i}`).data.sharedKnowledge, knowledge)
     }
-    t.diagnostic(JSON.stringify({ concurrency, round, comments: comments.length, reviewSuccess: accepted.length, explicitConflict: rejected.length }))
+    t.diagnostic(JSON.stringify({ concurrency, round, comments: comments.length, reviewSuccess: accepted.length, explicitConflict: rejected.length, lockRetries }))
   }
-  t.diagnostic(JSON.stringify({ lockRetries }))
+})
+
+test('저장 계획을 읽는 동안 같은 문서의 반영이 시작되면 읽기 잠금을 기다린 뒤 댓글을 보존한다', { timeout: 30_000 }, async (t) => {
+  const api = await storageApi(t, { documents: 3 })
+  const id = api.ids[0]
+  const file = `_comments/${id}.json`
+  const route = `/api/maps/${id}/comments`
+  const post = (nodeId, text) => api.call(route, 'POST', { nodeId, text })
+  assert.equal((await post('card-0', '준비 댓글')).status, 201)
+
+  const beforeApply = await api.barrier('_storage-transactions', 'writeFile', { prefix: true })
+  const first = post('card-1', '먼저 확정')
+  await beforeApply.reached
+
+  // 첫 요청이 반영을 시작하기 전에 둘째 요청의 잠금 없는 계획 읽기를 멈춘다.
+  const planRead = await api.barrier(`${id}.json`)
+  const second = post('card-2', '읽기 잠금 후 확정')
+  await planRead.reached
+
+  const applying = await api.barrier(file, 'rename')
+  beforeApply.release()
+  await applying.reached
+  planRead.release()
+  let duringApply
+  try {
+    duringApply = await Promise.race([second, delay(1_000, null)])
+  } finally {
+    applying.release()
+  }
+
+  const [firstResult, secondResult] = await Promise.all([first, second])
+  assert.equal(duringApply, null, JSON.stringify(duringApply))
+  assert.equal(firstResult.status, 201, JSON.stringify(firstResult))
+  assert.equal(secondResult.status, 201, JSON.stringify(secondResult))
+  const queried = await api.call(route)
+  assert.equal(queried.status, 200, JSON.stringify(queried))
+  for (const comments of [await api.read(file), queried.body.comments]) {
+    assert.deepEqual(comments.map(comment => comment.text), ['준비 댓글', '먼저 확정', '읽기 잠금 후 확정'])
+  }
 })
 
 test('파일 교체 barrier 안에서 같은 문서 작성·조회는 대기하고 다른 문서는 처리된다', { timeout: 30_000 }, async (t) => {

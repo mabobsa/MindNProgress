@@ -20,6 +20,7 @@ const conversations = ['running','waiting-confirmation','idle','unknown','unavai
   conversationId:'conversation-'+index,name:'작업공간 설정 검토 · '+(index+1),
   homeMachineLabel:'개발 PC',homeMachineRole:'main',accessible:state!=='locked',machineOnline:true,
   available:state!=='unavailable',linkMissing:state==='unavailable',
+  archived:state==='unknown',archivedAt:state==='unknown'?'2026-11-30T03:00:00Z':null,
   runtime:{state:state==='locked'?'idle':state},agent:{label:'Codex'},model:{label:'테스트 모델'},
   mode:{label:'작업공간 쓰기'},thoughtLevel:{label:'높음'},
   requestPreview:'문서와 그룹의 작업공간 기준을 확인하고 승인한 범위에서 개선합니다.',
@@ -36,7 +37,7 @@ window.fetch = (url,init) => {
   window.pickerFetch.requests.push(String(url));
   if (String(url).includes('?view=linked')) return Promise.resolve(new Response(JSON.stringify({
     latestConversationId:'conversation-0',
-    conversations:conversations.map(item=>({...item,available:false,linkMissing:false,liveStatusChecked:false})),
+    conversations:conversations.map(item=>({...item,available:false,linkMissing:false,archived:undefined,archivedAt:undefined,liveStatusChecked:false})),
   })));
   return new Promise(resolve=>{window.pickerFetch.releaseDetails=()=>resolve(new Response(JSON.stringify({
     latestConversationId:'conversation-0',conversations,
@@ -187,8 +188,16 @@ test('대화 선택 목록의 보조 정보는 다크모드·호버·비활성 �
       await writeFile(path.join(artifacts, name), Buffer.from(result.data, 'base64'))
     }
     await screenshot('light.png')
+    const archivedScreenshot = async name => {
+      await evaluate('document.querySelector("[data-conversation-id=\\"conversation-3\\"]").scrollIntoView({block:"center"})')
+      await delay(120)
+      await screenshot(name)
+      await evaluate('document.querySelector(".ai-conversation-picker-content").scrollTop=0')
+    }
+    await archivedScreenshot('light-archived.png')
     await evaluate('window.setTheme("dark")')
     await delay(180)
+    await archivedScreenshot('dark-archived.png')
     const assertContrast = async label => {
       const measurements = await evaluate('window.textContrast()')
       assert.ok(measurements.length > 80, '모델·옵션·요청·작업공간·스킬/MCP·날짜·모든 상태를 측정한다')
@@ -221,7 +230,10 @@ test('대화 선택 목록의 보조 정보는 다크모드·호버·비활성 �
     assert.deepEqual(await evaluate('window.textContrast().map(item=>item.color)'), lightColors, '라이트모드 색상 유지')
     await evaluate('document.querySelector(".ai-conversation-choice-open").click();document.querySelector(".ai-conversation-picker-actions .primary").click()')
     assert.deepEqual(await evaluate('window.audit'), { selected: 'conversation-0', started: 1, closed: 0 })
-    assert.equal(await evaluate('document.querySelectorAll(".ai-conversation-choice-delete").length'), 1, '기존 행 옆 삭제 버튼 유지')
+    assert.deepEqual(await evaluate('[...document.querySelectorAll(".ai-conversation-choice-delete")].map(el=>el.closest("[data-conversation-id]").dataset.conversationId)'),
+      ['conversation-3', 'conversation-4'], 'Aion 보관함 대화와 없어진 대화 옆에 삭제 버튼을 둔다')
+    assert.deepEqual(await evaluate('[...document.querySelectorAll(".ai-conversation-archive-badge")].map(el=>[el.closest("[data-conversation-id]").dataset.conversationId,el.textContent,el.title.includes("보관함으로 옮긴 대화")])'),
+      [['conversation-3', '보관함', true]], '보관함으로 옮긴 대화에만 보관함 표시를 한다')
     const openMenu = async () => {
       await evaluate('document.querySelectorAll(".ai-conversation-choice")[2].scrollIntoView({block:"center"})')
       await delay(100)
@@ -253,9 +265,11 @@ test('대화 선택 목록의 보조 정보는 다크모드·호버·비활성 �
     assert.equal(await evaluate('document.querySelectorAll(".ai-conversation-choice-open")[2].disabled'), true)
     await evaluate('window.deletion.release();window.deletion.pending=false')
     await waitFor(() => evaluate('document.querySelectorAll(".ai-conversation-choice").length===5'))
-    await evaluate('document.querySelector(".ai-conversation-choice-delete").click()')
+    await evaluate('window.confirmMessages=[];window.confirm=message=>{window.confirmMessages.push(message);return true}')
+    await evaluate('document.querySelector("[data-conversation-id=\\"conversation-3\\"] .ai-conversation-choice-delete").click()')
     await waitFor(() => evaluate('document.querySelectorAll(".ai-conversation-choice").length===4'))
-    assert.deepEqual(await evaluate('window.deletion.calls'), ['conversation-2', 'conversation-2', 'conversation-4'], '우클릭과 행 옆 버튼은 같은 삭제 경로를 사용한다')
+    assert.deepEqual(await evaluate('window.deletion.calls'), ['conversation-2', 'conversation-2', 'conversation-3'], '우클릭과 행 옆 버튼은 같은 삭제 경로를 사용한다')
+    assert.match(await evaluate('window.confirmMessages[0]'), /Aion 보관함에 있습니다[\s\S]*보관함의 대화는 그대로 남습니다/, '보관함 대화는 연결 기록만 지운다고 알린다')
     t.diagnostic(`다크모드 최소 대비 ${minimum.toFixed(2)}:1, 호버 최소 대비 ${hoverMinimum.toFixed(2)}:1`)
   } finally {
     if (send && socket?.readyState === WebSocket.OPEN) await send('Browser.close').catch(() => {})

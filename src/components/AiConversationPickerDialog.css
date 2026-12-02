@@ -54,6 +54,9 @@
 [data-theme="dark"] .ai-conversation-picker-menu button:hover, [data-theme="dark"] .ai-conversation-picker-menu button:focus-visible { background: rgba(132,43,52,.28); }
 .ai-conversation-choice-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .ai-conversation-choice-heading em { padding: 3px 6px; color: #5f53c7; border-radius: 7px; background: #eeebfb; font-size: 7px; font-style: normal; font-weight: 750; }
+/* Aion 보관함으로 옮긴 대화. 상태 옆에 붙이고(오른쪽 표시는 그대로), 문서 목록에서는 이름 앞에 둔다. */
+.ai-conversation-archive-badge { display: inline-block; flex: none; margin-right: auto; padding: 2px 6px; color: #7a6a3c; border: 1px solid #e3d6ad; border-radius: 6px; background: #fbf6e6; font-size: 7px; font-weight: 750; line-height: 1.4; white-space: nowrap; }
+.ai-conversation-choice.compact .ai-conversation-choice-open > strong .ai-conversation-archive-badge { margin: 0 6px 0 0; padding: 1px 5px; vertical-align: 1px; }
 .ai-conversation-choice-status { display: inline-flex; align-items: center; gap: 5px; color: #8c8494; font-size: 8px; font-weight: 700; }
 .ai-conversation-choice-status i { width: 6px; height: 6px; border-radius: 50%; background: #aaa3b2; }
 .ai-conversation-choice-status.running { color: #4d8a72; }
@@ -109,6 +112,7 @@
 [data-theme="dark"] .ai-conversation-choice-status i { background: currentColor; }
 [data-theme="dark"] .ai-conversation-picker-delete-error { color: #f0a1a8; border-color: rgba(211,93,103,.38); background: rgba(132,43,52,.22); }
 [data-theme="dark"] .ai-conversation-choice-delete { color: #f0a1a8; border-color: rgba(211,93,103,.45); background: rgba(132,43,52,.28); }
+[data-theme="dark"] .ai-conversation-archive-badge { color: #e3cf94; border-color: rgba(199,170,92,.4); background: rgba(120,98,38,.25); }
 [data-theme="dark"] .ai-conversation-choice-delete:hover { color: #fff; border-color: #c95f68; background: #a84750; }
 [data-theme="dark"] .ai-conversation-choice-options > span, [data-theme="dark"] .ai-conversation-choice-capabilities > span, [data-theme="dark"] .ai-conversation-choice-heading em { background: var(--theme-accent-soft); }
 [data-theme="dark"] .ai-conversation-machine-badge.main { --machine-label-color: #b6b0ca; --machine-label-background: rgba(161,150,196,.1); }

@@ -6978,6 +6978,13 @@ async function listCardAiConversations(user, mapId, card, { linkedOnly = false, 
         }, observedAt),
       }
     }
+    // Aion 보관함으로 옮긴 대화는 목록에 표시하고 삭제할 수 있게 한다. 대화 조회와 함께 읽으며, 이 조회는 실패하지 않는다.
+    // 보관 상태를 확인하지 못하면(구버전 Aion·일시 오류) archived를 null로 두어 표시하지 않는다.
+    const archive = readConversationArchiveState({ conversationId: recordedLink.conversationId,
+      call: (pathname, options) => fetchAionUiOn(conversationHomeMachineId(recordedLink.conversationId, recordedLink), pathname, options) })
+      .then((state) => ({ archived: state.exists ? state.archived_at !== null : null,
+        archivedAt: state.exists && state.archived_at !== null ? normalizedIsoDate(state.archived_at, null) : null }))
+      .catch(() => ({ archived: null, archivedAt: null }))
     try {
       const conversation = await fetchAiConversationRuntime(recordedLink.conversationId)
       if (!conversation || String(conversation.id) !== recordedLink.conversationId) throw new Error('AIONUI_CONVERSATION_NOT_FOUND')
@@ -7011,6 +7018,7 @@ async function listCardAiConversations(user, mapId, card, { linkedOnly = false, 
         machineOnline: true,
         liveStatusChecked: true,
         linkMissing: false,
+        ...await archive,
         available: true,
         name: String(conversation.name ?? ''),
         startedAt: enrichedLink.startedAt ?? normalizedIsoDate(conversation.created_at),
@@ -7020,7 +7028,9 @@ async function listCardAiConversations(user, mapId, card, { linkedOnly = false, 
       }
     } catch (shutdownError) {
       throwIfRuntimeStopping(shutdownError, runtimeLifecycle.signal)
+      const archiveState = await archive
       return {
+        ...archiveState,
         ...recordedLink,
         workspaceBinding,
         homeMachineLabel: machineLabel(recordedLink.homeMachineId),
@@ -7028,7 +7038,9 @@ async function listCardAiConversations(user, mapId, card, { linkedOnly = false, 
         accessible: true,
         machineOnline,
         liveStatusChecked: true,
-        linkMissing: shutdownError?.status === 404 || shutdownError?.message === 'AIONUI_CONVERSATION_NOT_FOUND',
+        // 보관함에 있다고 확인된 대화는 조회가 실패해도 없어진 대화로 보지 않는다.
+        linkMissing: archiveState.archived !== true
+          && (shutdownError?.status === 404 || shutdownError?.message === 'AIONUI_CONVERSATION_NOT_FOUND'),
         available: false,
         name: '',
         modifiedAt: null,

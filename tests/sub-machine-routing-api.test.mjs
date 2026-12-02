@@ -146,6 +146,9 @@ function subMachineResponse(request, conversationId = 'conversation-on-mac') {
   if (request.pathname === '/api/conversations/delegated-on-mac' && request.method === 'PATCH') {
     return { id: 'delegated-on-mac', name: request.body.name, name_source: 'user' }
   }
+  // 대화 목록의 보관함 표시용 조회(Runner 허용 경로). 이 시험의 대화는 보관되지 않았다.
+  const archiveState = request.method === 'GET' && request.pathname.match(/^\/api\/sidebar\/conversation\/([^/]+)\/archive-state$/)
+  if (archiveState) return { conversation_id: archiveState[1], exists: true, archived_at: null }
   throw new Error(`예상하지 못한 서브 머신 요청: ${request.method} ${request.pathname}`)
 }
 

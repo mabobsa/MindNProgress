@@ -140,6 +140,16 @@ test('실제 삭제 API는 보관 검증·실행 및 공용 연결 보호·재�
     const detailed = await request(endpoint)
     assert.deepEqual(compact.body.conversations.map((item) => item.conversationId), detailed.body.conversations.map((item) => item.conversationId),
       '상세 AI 대화 열기와 간략 목록의 대화 순서가 일치한다')
+    // Aion 보관함으로 옮긴 대화는 목록에 보관 표시를 내려 「AI 대화 선택」이 표시·삭제 버튼을 보인다.
+    for (const list of [compact.body.conversations, detailed.body.conversations]) {
+      const byId = Object.fromEntries(list.map((item) => [item.conversationId, item]))
+      assert.deepEqual([byId.archived.archived, byId.archived.archivedAt], [true, new Date(123_000).toISOString()])
+      assert.deepEqual([byId.active.archived, byId.active.archivedAt], [false, null])
+      assert.equal(byId.unsupported.archived, null, '보관 상태를 확인할 수 없으면 표시하지 않는다')
+      assert.equal(byId.archived.linkMissing, false)
+    }
+    assert.equal((await request(`${endpoint}?view=linked`)).body.conversations.find((item) => item.conversationId === 'archived').archived, undefined,
+      '빠른 연결 목록은 Aion을 조회하지 않는다')
     assert.equal((await fetch(`${base}${endpoint}/active`, { method: 'DELETE' })).status, 401)
     const removedIds = ['active', 'archived', 'missing', 'lost', 'expired-instruction', 'failed-instruction', 'missing-failed-delegation', 'missing-delivered-instruction']
     const delegationsBefore = await readFile(path.join(directory, '_ai-delegations.json'), 'utf8')

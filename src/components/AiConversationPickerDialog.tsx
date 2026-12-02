@@ -12,10 +12,20 @@ type ConversationListItem = AiConversationLink & {
   machineOnline?: boolean
   liveStatusChecked?: boolean
   linkMissing?: boolean
+  /** Aion 보관함으로 옮긴 대화. 상세 조회 전이거나 확인하지 못하면 없음·null이다. */
+  archived?: boolean | null
+  archivedAt?: string | null
   available: boolean
   name: string
   modifiedAt: string | null
   runtime: AiConversationRuntime
+}
+
+function ArchivedBadge({ archivedAt }: { archivedAt?: string | null }) {
+  const archivedOn = archivedAt && Number.isFinite(Date.parse(archivedAt))
+    ? ` (${new Date(archivedAt).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' })} 보관)` : ''
+  const title = `Aion 보관함으로 옮긴 대화입니다${archivedOn}. 삭제하면 이 카드의 연결 기록을 지웁니다.`
+  return <span className="ai-conversation-archive-badge" title={title}>보관함</span>
 }
 
 type ConversationListResponse = {
@@ -89,7 +99,9 @@ export function AiConversationPickerDialog({ mapId, cardId, cardTitle, documentT
   const deleteConversation = async (conversation: ConversationListItem, targetCardId: string) => {
     if (!conversation.accessible || conversation.machineOnline === false || deletionPending.current || primaryPending.current) return
     setContextMenu(null)
-    const confirmed = window.confirm(`${conversation.name || 'AI 대화'}를 삭제할까요?\nAion에 존재하는 대화는 보관함으로 옮긴 것을 확인한 뒤 이 카드의 연결 기록을 삭제합니다.`)
+    const confirmed = window.confirm(conversation.archived === true
+      ? `${conversation.name || 'AI 대화'}는 Aion 보관함에 있습니다. 이 카드의 연결 기록을 삭제할까요?\nAion 보관함의 대화는 그대로 남습니다.`
+      : `${conversation.name || 'AI 대화'}를 삭제할까요?\nAion에 존재하는 대화는 보관함으로 옮긴 것을 확인한 뒤 이 카드의 연결 기록을 삭제합니다.`)
     if (!confirmed) return
     deletionPending.current = true
     setDeleteError('')
@@ -246,7 +258,7 @@ export function AiConversationPickerDialog({ mapId, cardId, cardTitle, documentT
                       onClick={() => onSelect(conversation, group.cardId)}
                     >
                       {documentMode ? <>
-                        <strong title={conversation.name || 'AionUi 대화'}>{conversation.name || 'AionUi 대화'}</strong>
+                        <strong title={conversation.name || 'AionUi 대화'}>{conversation.archived === true && <ArchivedBadge archivedAt={conversation.archivedAt} />}{conversation.name || 'AionUi 대화'}</strong>
                         <span className="ai-conversation-compact-ai">
                           <span className="ai-conversation-compact-agent" title={conversation.agent?.label}>{conversation.agent?.label ?? 'AI 종류 미확인'}</span>
                           <span className="ai-conversation-compact-model" title={`MnP에 저장된 모델: ${conversation.model?.label ?? '정보 없음'}`}>{conversation.model?.label ?? '모델 정보 없음'}</span>
@@ -257,6 +269,7 @@ export function AiConversationPickerDialog({ mapId, cardId, cardTitle, documentT
                       </> : <>
                         <span className="ai-conversation-choice-heading">
                           <span className={`ai-conversation-choice-status ${status.className}`}><i />{status.label}</span>
+                          {conversation.archived === true && <ArchivedBadge archivedAt={conversation.archivedAt} />}
                           {isDeleting ? <em>보관·삭제 중…</em> : isLatest && <em>최근 연결</em>}
                         </span>
                         <strong>{conversation.name || 'AionUi 대화'}</strong>
@@ -285,7 +298,7 @@ export function AiConversationPickerDialog({ mapId, cardId, cardTitle, documentT
                         <span className="ai-conversation-choice-meta"><span>{conversation.startedBy?.label ?? '시작한 편집자 정보 없음'}</span><time>{displayDate(conversation.startedAt ?? conversation.linkedAt)}</time></span>
                       </>}
                     </button>
-                    {!documentMode && conversation.accessible && conversation.linkMissing === true && (
+                    {!documentMode && conversation.accessible && (conversation.linkMissing === true || conversation.archived === true) && (
                       <button
                         type="button"
                         className="ai-conversation-choice-delete"

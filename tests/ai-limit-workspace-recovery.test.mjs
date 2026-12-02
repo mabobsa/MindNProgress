@@ -12,10 +12,31 @@ import { originalDelegationMessage } from './helpers/aiDelegationOriginalMessage
 
 const exec = promisify(execFile)
 const git = async (cwd, ...args) => (await exec('git', args, { cwd, windowsHide: true })).stdout.trim()
+// 부하에서 busy 사례는 약 96초, 두 worker를 쓰는 재개 사례는 119.5초가 걸렸다.
+// 이 제한은 정지 감지에만 쓰고 각 사례의 동작 판정과 준비 조건은 유지한다.
+const recoveryApiTimeout = Number(process.env.MNP_REAL_GIT_TEST_TIMEOUT_MS) || 180_000
 
 async function fixture(t, { duplicate = false } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'mnp-limit-recovery-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  let server, closed, upstream
+  t.after(async () => {
+    if (server?.exitCode === null && server.signalCode === null) server.kill()
+    if (upstream) {
+      upstream.closeAllConnections()
+      await new Promise(resolve => upstream.close(resolve))
+    }
+    await closed
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  })
+  function startServer(options, mockAion) {
+    server = spawn(process.execPath, ['server/index.mjs'], { ...options, signal: t.signal })
+    upstream = mockAion
+    closed = new Promise(resolve => server.once('close', resolve))
+    server.on('error', error => {
+      if (error.name !== 'AbortError') t.diagnostic(String(error))
+    })
+    return server
+  }
   const integration = path.join(root, 'integration')
   const worker = path.join(root, 'worker')
   const shared = path.join(root, 'shared')
@@ -48,7 +69,7 @@ async function fixture(t, { duplicate = false } = {}) {
     const file = path.join(worker, '.ai-session.json')
     await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), conversationId: scope.conversationId }))
   }
-  return { manager, createManager, scope, lease, worker, root, registryFile, orphan }
+  return { manager, createManager, scope, lease, worker, root, registryFile, orphan, startServer }
 }
 
 for (const dirty of [false, true]) test(`한도 중단은 ${dirty ? '미커밋 변경' : '변경 없는 세션'}을 재시작 뒤에도 보존하고 같은 lease로 재개한다`, async (t) => {
@@ -142,8 +163,8 @@ test('busy 격리 복구도 서버 거절 증거와 원 세션·Git 검사를 �
 })
 
 for (const pending of [false, true]) test(`복구 API의 ${pending ? '응답 유실 후 조회' : '구버전 busy 격리'}는 거절을 작업 실패로 바꾸지 않고 같은 lease에서 다시 복구한다`,
-  { concurrency: true, timeout: Number(process.env.MNP_REAL_GIT_TEST_TIMEOUT_MS) || 120_000 }, async t => {
-    const { manager, scope, lease, worker, root, registryFile } = await fixture(t)
+  { concurrency: true, timeout: recoveryApiTimeout }, async t => {
+    const { manager, scope, lease, worker, root, registryFile, startServer } = await fixture(t)
     const directory = path.join(root, 'server-data')
     await mkdir(directory)
     const errorMessage = `Conversation is busy: conversation ${scope.conversationId} is already running`
@@ -198,10 +219,10 @@ for (const pending of [false, true]) test(`복구 API의 ${pending ? '응답 유
     const probe = createServer(); await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve))
     const port = probe.address().port; await new Promise(resolve => probe.close(resolve))
     const baseUrl = `http://127.0.0.1:${port}`
-    const server = spawn(process.execPath, ['server/index.mjs'], { cwd: path.resolve(import.meta.dirname, '..'), windowsHide: true,
+    const server = startServer({ cwd: path.resolve(import.meta.dirname, '..'), windowsHide: true,
       stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, MNP_DATA_DIR: directory, MNP_API_HOST: '127.0.0.1', MNP_API_PORT: String(port), MNP_WEB_PORT: String(port),
         MNP_WORKSPACE_POOL_REGISTRY: registryFile, MNP_AIONUI_URL: `http://127.0.0.1:${upstream.address().port}`, MNP_AI_DELEGATION_POLL_INTERVAL_MS: '3600000',
-        MNP_ADMIN_PASSWORD: 'test-busy-password' } })
+        MNP_ADMIN_PASSWORD: 'test-busy-password' } }, upstream)
     let errors = ''; server.stderr.on('data', chunk => { errors += chunk })
     try {
       let ready = false
@@ -257,15 +278,11 @@ for (const pending of [false, true]) test(`복구 API의 ${pending ? '응답 유
       assert.equal((await saved()).recoveryDispatchRejection, null)
       assert.equal(await readFile(mapFile, 'utf8'), originalMap)
       assert.equal(await readFile(path.join(worker, 'work.txt'), 'utf8'), '보존할 작업 변경\n')
-    } finally {
-      if (server.exitCode === null) { const stopped = new Promise(resolve => server.once('exit', resolve)); server.kill(); await stopped }
-      upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve))
-    }
+    } finally { server.kill() }
   })
 
-// Git 프로세스 실행이 느린 검증 환경에서만 예산을 늘린다. 기본 제한과 기능 검증은 유지한다.
-for (const { expired, resume } of [{ expired: false }, { expired: true }, { expired: false, resume: true }]) test(`복구 API는 ${resume ? '재사용 대화의 중복 배정을 반환하고' : expired ? '실행 기록 만료 뒤 최초 전문으로' : '원본 실행 기록으로'} 기존 대화·lease를 찾아 미완료 확인만 전달한다`, { timeout: Number(process.env.MNP_REAL_GIT_TEST_TIMEOUT_MS) || 80_000 }, async (t) => {
-  const { manager, scope, lease, worker, root, registryFile, orphan } = await fixture(t, { duplicate: resume })
+for (const { expired, resume } of [{ expired: false }, { expired: true }, { expired: false, resume: true }]) test(`복구 API는 ${resume ? '재사용 대화의 중복 배정을 반환하고' : expired ? '실행 기록 만료 뒤 최초 전문으로' : '원본 실행 기록으로'} 기존 대화·lease를 찾아 미완료 확인만 전달한다`, { timeout: recoveryApiTimeout }, async (t) => {
+  const { manager, scope, lease, worker, root, registryFile, orphan, startServer } = await fixture(t, { duplicate: resume })
   const dataDirectory = path.join(root, 'server-data')
   await mkdir(dataDirectory)
   manager.state.leases[lease.leaseId].conversationId = resume ? scope.conversationId : null
@@ -337,10 +354,10 @@ for (const { expired, resume } of [{ expired: false }, { expired: true }, { expi
   await new Promise((resolve) => probe.close(resolve))
   const baseUrl = `http://127.0.0.1:${port}`
   let errors = ''
-  const server = spawn(process.execPath, ['server/index.mjs'], { cwd: path.resolve(import.meta.dirname, '..'), windowsHide: true,
+  const server = startServer({ cwd: path.resolve(import.meta.dirname, '..'), windowsHide: true,
     stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, MNP_DATA_DIR: dataDirectory, MNP_API_HOST: '127.0.0.1', MNP_API_PORT: String(port), MNP_WEB_PORT: String(port),
       MNP_WORKSPACE_POOL_REGISTRY: registryFile, MNP_AIONUI_URL: `http://127.0.0.1:${upstream.address().port}`, MNP_AI_DELEGATION_POLL_INTERVAL_MS: '60000',
-      MNP_ADMIN_PASSWORD: 'test-recovery-password' } })
+      MNP_ADMIN_PASSWORD: 'test-recovery-password' } }, upstream)
   server.stderr.on('data', (chunk) => { errors += chunk })
   try {
     let ready = false
@@ -406,9 +423,5 @@ for (const { expired, resume } of [{ expired: false }, { expired: true }, { expi
     assert.equal(target.data.sharedKnowledge, '완료된 분석 결과 보존')
     assert.equal(target.data.aiConversationId, scope.conversationId)
     assert.equal(target.data.status, 'done')
-  } finally {
-    if (server.exitCode === null) { const stopped = new Promise((resolve) => server.once('exit', resolve)); server.kill(); await stopped }
-    upstream.closeAllConnections()
-    await new Promise((resolve) => upstream.close(resolve))
-  }
+  } finally { server.kill() }
 })

@@ -3,6 +3,7 @@ import test from 'node:test'
 import { createHash } from 'node:crypto'
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { storageApi, fixture, knowledge, actor, callWithLockRetry } from './helpers/storage-api-harness.mjs'
 
 test('댓글·검토 1/10/20 동시 요청의 성공 효과와 권위 파일·새 조회가 일치한다', { timeout: 300_000 }, async (t) => {
@@ -53,6 +54,45 @@ test('댓글·검토 1/10/20 동시 요청의 성공 효과와 권위 파일·�
       for (const i of rejected) assert.equal(map.nodes.find((n) => n.id === `card-${i}`).data.sharedKnowledge, knowledge)
     }
     t.diagnostic(JSON.stringify({ concurrency, round, comments: comments.length, reviewSuccess: accepted.length, explicitConflict: rejected.length, lockRetries }))
+  }
+})
+
+test('저장 계획을 읽는 동안 같은 문서의 반영이 시작되면 읽기 잠금을 기다린 뒤 댓글을 보존한다', { timeout: 30_000 }, async (t) => {
+  const api = await storageApi(t, { documents: 3 })
+  const id = api.ids[0]
+  const file = `_comments/${id}.json`
+  const route = `/api/maps/${id}/comments`
+  const post = (nodeId, text) => api.call(route, 'POST', { nodeId, text })
+  assert.equal((await post('card-0', '준비 댓글')).status, 201)
+
+  const beforeApply = await api.barrier('_storage-transactions', 'writeFile', { prefix: true })
+  const first = post('card-1', '먼저 확정')
+  await beforeApply.reached
+
+  // 첫 요청이 반영을 시작하기 전에 둘째 요청의 잠금 없는 계획 읽기를 멈춘다.
+  const planRead = await api.barrier(`${id}.json`)
+  const second = post('card-2', '읽기 잠금 후 확정')
+  await planRead.reached
+
+  const applying = await api.barrier(file, 'rename')
+  beforeApply.release()
+  await applying.reached
+  planRead.release()
+  let duringApply
+  try {
+    duringApply = await Promise.race([second, delay(1_000, null)])
+  } finally {
+    applying.release()
+  }
+
+  const [firstResult, secondResult] = await Promise.all([first, second])
+  assert.equal(duringApply, null, JSON.stringify(duringApply))
+  assert.equal(firstResult.status, 201, JSON.stringify(firstResult))
+  assert.equal(secondResult.status, 201, JSON.stringify(secondResult))
+  const queried = await api.call(route)
+  assert.equal(queried.status, 200, JSON.stringify(queried))
+  for (const comments of [await api.read(file), queried.body.comments]) {
+    assert.deepEqual(comments.map(comment => comment.text), ['준비 댓글', '먼저 확정', '읽기 잠금 후 확정'])
   }
 })
 

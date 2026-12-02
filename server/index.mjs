@@ -1647,15 +1647,18 @@ function mapSummary(map) {
 const documentReads = createDocumentReadStore({ fileForId: mapFileForId })
 
 async function readMapProjection(mapId, options = {}, select = (value) => value.map, selectionKey) {
-  if (storageResources.isQuarantined(`doc:${mapId}`)) throw storageResourceError('RECOVERY_REQUIRED', '저장 복구가 필요한 문서입니다.')
-  if (storageJournal.isApplying(`doc:${mapId}`) && !storageResources.holds(`doc:${mapId}`, 'read')
-    && [...(storageResources.current()?.held.keys() ?? [])].every((key) => key === 'catalog')) {
-    return withResources([{ key: `doc:${mapId}`, mode: 'read' }], () => readMapProjection(mapId, options, select, selectionKey))
+  const resource = `doc:${mapId}`
+  if (storageResources.isQuarantined(resource)) throw storageResourceError('RECOVERY_REQUIRED', '저장 복구가 필요한 문서입니다.')
+  const readAfterMapWrite = () => {
+    if (!storageJournal.isApplying(resource)) return null
+    if (!storageResources.holds(resource, 'read')
+      && [...(storageResources.current()?.held.keys() ?? [])].every((key) => key === 'catalog')) {
+      return withResources([{ key: resource, mode: 'read' }], () => readMapProjection(mapId, options, select, selectionKey))
+    }
+    throw Object.assign(storageResourceError('STORAGE_PROCESSING', '문서 저장을 반영 중입니다.'), { status: 503, outcome: 'processing' })
   }
-  const assertVisible = () => {
-    if (storageJournal.isApplying(`doc:${mapId}`)) throw Object.assign(storageResourceError('STORAGE_PROCESSING', '문서 저장을 반영 중입니다.'), { status: 503, outcome: 'processing' })
-  }
-  assertVisible()
+  const pending = readAfterMapWrite()
+  if (pending) return pending
   const lifecycle = options?.lifecycleMetadata ?? documentReconstruction?.metadata(mapId) ?? {}
   const key = JSON.stringify([lifecycle, users.filter((user) => user.role === 'editor').map((user) => user.id)])
   const project = (stored) => {
@@ -1679,8 +1682,8 @@ async function readMapProjection(mapId, options = {}, select = (value) => value.
     catch (error) { if (error.code === 'ENOENT') return null; throw error }
   }
   const result = await documentReads.select(mapId, key, project, select, selectionKey)
-  assertVisible()
-  return result
+  // 계획을 읽는 동안 반영이 시작됐으면 읽기 잠금에서 원문을 다시 얻는다.
+  return readAfterMapWrite() ?? result
 }
 
 async function readMap(mapId, options = {}) {

@@ -9,9 +9,10 @@ const phasePath = fileURLToPath(new URL('./run-unit-test-phase.mjs', import.meta
 
 export const UNIT_TEST_CONCURRENCY_ENV = 'MNP_UNIT_TEST_CONCURRENCY'
 export const DEFAULT_UNIT_TEST_CONCURRENCY = 4
+const contentPreconditionsTestName = 'content-preconditions-api.test.mjs'
 const isolatedTestNames = new Set([
   // 잠금 대기와 응답 기한을 검증하는 저장 시험을 다른 파일과 겹치지 않게 실행한다.
-  'content-preconditions-api.test.mjs',
+  contentPreconditionsTestName,
   'storage-integration-external-api.test.mjs',
   'storage-remote-outcome-api.test.mjs',
   'runtime-entrypoints.test.mjs',
@@ -67,8 +68,10 @@ export async function runUnitTests({
     .sort((a, b) => (durations.get(b) ?? -1) - (durations.get(a) ?? -1))
   const isolatedNames = testNames.filter((name) => isolatedTestNames.has(name))
   const phases = [
+    // 시작 시점의 호스트 상태에서 동시 저장 계약을 먼저 검증한다.
+    ...(isolatedNames.includes(contentPreconditionsTestName) ? [{ names: [contentPreconditionsTestName], concurrency: 1 }] : []),
     ...(parallelNames.length > 0 ? [{ names: parallelNames, concurrency }] : []),
-    ...isolatedNames.map((name) => ({ names: [name], concurrency: 1 })),
+    ...isolatedNames.filter((name) => name !== contentPreconditionsTestName).map((name) => ({ names: [name], concurrency: 1 })),
   ]
   output.log(`[unit runner] files=${testNames.length}, concurrency=${concurrency}${isolatedNames.length > 0 ? `, isolated=${isolatedNames.length}` : ''}`)
 

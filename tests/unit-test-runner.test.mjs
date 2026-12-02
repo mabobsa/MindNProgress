@@ -93,7 +93,7 @@ test('unit runner는 명시적 동시성 override와 자식 종료 코드를 보
   assert.equal(exitCode, 7)
 })
 
-test('격리가 필요한 런타임·저장 시험은 파일마다 순차로 실행하고 실패를 보존한다', async (t) => {
+test('동시 저장 계약을 먼저 실행하고 런타임·나머지 저장 시험은 병렬 단계 뒤에 격리하며 실패를 보존한다', async (t) => {
   const names = [
     'runtime-task-host.test.mjs',
     'storage-remote-outcome-api.test.mjs',
@@ -119,8 +119,8 @@ test('격리가 필요한 런타임·저장 시험은 파일마다 순차로 실
 
   assert.equal(exitCode, 7)
   assert.deepEqual(calls.map((args) => [args[1], ...args.slice(3).map((file) => path.basename(file))]), [
-    [String(DEFAULT_UNIT_TEST_CONCURRENCY), 'alpha.test.mjs', 'beta.test.mjs'],
     ['1', 'content-preconditions-api.test.mjs'],
+    [String(DEFAULT_UNIT_TEST_CONCURRENCY), 'alpha.test.mjs', 'beta.test.mjs'],
     ['1', 'runtime-entrypoints.test.mjs'],
     ['1', 'runtime-force-recovery.test.mjs'],
     ['1', 'runtime-supervisor.test.mjs'],
